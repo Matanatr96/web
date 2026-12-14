@@ -456,6 +456,109 @@ export async function logVisit(restaurantId: number, fd: FormData) {
   revalidatePath(`/restaurant/${restaurantId}`);
 }
 
+export async function updateVisit(visitId: number, restaurantId: number, fd: FormData) {
+  await assertAdmin();
+  const supabase = getServiceClient();
+
+  const visited_on = optionalStr(fd, "visited_on");
+  const hasComment = fd.has("comment");
+  const comment = hasComment ? optionalStr(fd, "comment") : undefined;
+  const food = num(fd, "food");
+  const value = num(fd, "value");
+  const service = num(fd, "service");
+  const ambiance = num(fd, "ambiance");
+  const vegan_options = num(fd, "vegan_options");
+
+  const { data: rest, error: restErr } = await supabase
+    .from("restaurants")
+    .select("category")
+    .eq("id", restaurantId)
+    .single();
+  if (restErr || !rest) throw new Error(`Restaurant not found: ${restErr?.message}`);
+
+  const overall = computeOverall(rest.category, { food, value, service, ambiance, vegan_options });
+
+  const updatePayload: Record<string, unknown> = {
+    food,
+    value,
+    service,
+    ambiance,
+    vegan_options,
+    overall,
+  };
+  if (visited_on !== null) updatePayload.visited_on = visited_on;
+  if (hasComment) updatePayload.comment = comment;
+
+  const { error } = await supabase
+    .from("restaurant_visits")
+    .update(updatePayload)
+    .eq("id", visitId)
+    .eq("restaurant_id", restaurantId);
+  if (error) throw new Error(`Visit update failed: ${error.message}`);
+
+  await recomputeRestaurantFromVisits(restaurantId);
+
+  revalidatePath("/");
+  revalidatePath("/restaurants");
+  revalidatePath("/restaurants/table");
+  revalidatePath("/restaurants/suggestions");
+  revalidatePath("/map");
+  revalidatePath("/admin");
+  revalidatePath(`/restaurant/${restaurantId}`);
+}
+
+export async function recalibrateRestaurantRatings(restaurantId: number, fd: FormData) {
+  await assertAdmin();
+  const supabase = getServiceClient();
+
+  const food = num(fd, "food");
+  const value = num(fd, "value");
+  const service = num(fd, "service");
+  const ambiance = num(fd, "ambiance");
+  const vegan_options = num(fd, "vegan_options");
+
+  const { data: rest, error: restErr } = await supabase
+    .from("restaurants")
+    .select("category")
+    .eq("id", restaurantId)
+    .single();
+  if (restErr || !rest) throw new Error(`Restaurant not found: ${restErr?.message}`);
+
+  const overall = computeOverall(rest.category, { food, value, service, ambiance, vegan_options });
+  if (overall === null) {
+    throw new Error("All 5 ratings are required to recalibrate.");
+  }
+
+  const { count, error: countErr } = await supabase
+    .from("restaurant_visits")
+    .select("id", { count: "exact", head: true })
+    .eq("restaurant_id", restaurantId);
+  if (countErr) throw new Error(`Visit lookup failed: ${countErr.message}`);
+
+  if ((count ?? 0) > 0) {
+    const { error: visitsErr } = await supabase
+      .from("restaurant_visits")
+      .update({ food, value, service, ambiance, vegan_options, overall })
+      .eq("restaurant_id", restaurantId);
+    if (visitsErr) throw new Error(`Visit recalibration failed: ${visitsErr.message}`);
+    await recomputeRestaurantFromVisits(restaurantId);
+  } else {
+    const { error: restUpdErr } = await supabase
+      .from("restaurants")
+      .update({ food, value, service, ambiance, vegan_options, overall })
+      .eq("id", restaurantId);
+    if (restUpdErr) throw new Error(`Restaurant rating update failed: ${restUpdErr.message}`);
+  }
+
+  revalidatePath("/");
+  revalidatePath("/restaurants");
+  revalidatePath("/restaurants/table");
+  revalidatePath("/restaurants/suggestions");
+  revalidatePath("/map");
+  revalidatePath("/admin");
+  revalidatePath(`/restaurant/${restaurantId}`);
+}
+
 export async function deleteVisit(visitId: number, restaurantId: number) {
   await assertAdmin();
   const supabase = getServiceClient();

@@ -10,9 +10,11 @@ import {
   deleteRestaurant,
   deleteVisit,
   logVisit,
+  recalibrateRestaurantRatings,
   recomputeRestaurantFromVisits,
   replaceCuisines,
   updateRestaurant,
+  updateVisit,
   uploadPhotoBuffers,
 } from "@/app/admin/actions";
 
@@ -74,6 +76,29 @@ type DeleteVisitPayload = {
   restaurant_id: number;
 };
 
+type UpdateVisitPayload = {
+  action: "update_visit";
+  visit_id: number;
+  restaurant_id: number;
+  visited_on?: string | null;
+  comment?: string | null;
+  food?: number | null;
+  value?: number | null;
+  service?: number | null;
+  ambiance?: number | null;
+  vegan_options?: number | null;
+};
+
+type RecalibrateRatingsPayload = {
+  action: "recalibrate_ratings";
+  restaurant_id: number;
+  food: number;
+  value: number;
+  service: number;
+  ambiance: number;
+  vegan_options: number;
+};
+
 type AddCuisinePayload = {
   action: "add_cuisine";
   name: string;
@@ -83,6 +108,8 @@ type AdminRestaurantRequest =
   | CreateOrUpdateRestaurantPayload
   | DeleteRestaurantPayload
   | LogVisitPayload
+  | UpdateVisitPayload
+  | RecalibrateRatingsPayload
   | DeleteVisitPayload
   | AddCuisinePayload;
 
@@ -272,6 +299,56 @@ export async function POST(req: Request) {
         return NextResponse.json({
           ok: true,
           deleted: body.visit_id,
+          restaurant_id: body.restaurant_id,
+        });
+      }
+
+      case "update_visit": {
+        if (
+          typeof body.visit_id !== "number" ||
+          !Number.isFinite(body.visit_id) ||
+          typeof body.restaurant_id !== "number" ||
+          !Number.isFinite(body.restaurant_id)
+        ) {
+          return NextResponse.json(
+            { error: "Valid visit_id and restaurant_id are required." },
+            { status: 400 },
+          );
+        }
+        const fd = new FormData();
+        if (body.visited_on) fd.set("visited_on", body.visited_on);
+        if ("comment" in body) fd.set("comment", body.comment ?? "");
+        appendNullableNum(fd, "food", body.food);
+        appendNullableNum(fd, "value", body.value);
+        appendNullableNum(fd, "service", body.service);
+        appendNullableNum(fd, "ambiance", body.ambiance);
+        appendNullableNum(fd, "vegan_options", body.vegan_options);
+
+        await updateVisit(body.visit_id, body.restaurant_id, fd);
+        return NextResponse.json({
+          ok: true,
+          visit_id: body.visit_id,
+          restaurant_id: body.restaurant_id,
+        });
+      }
+
+      case "recalibrate_ratings": {
+        if (typeof body.restaurant_id !== "number" || !Number.isFinite(body.restaurant_id)) {
+          return NextResponse.json(
+            { error: "Valid restaurant_id is required." },
+            { status: 400 },
+          );
+        }
+        const fd = new FormData();
+        appendNullableNum(fd, "food", body.food);
+        appendNullableNum(fd, "value", body.value);
+        appendNullableNum(fd, "service", body.service);
+        appendNullableNum(fd, "ambiance", body.ambiance);
+        appendNullableNum(fd, "vegan_options", body.vegan_options);
+
+        await recalibrateRestaurantRatings(body.restaurant_id, fd);
+        return NextResponse.json({
+          ok: true,
           restaurant_id: body.restaurant_id,
         });
       }
