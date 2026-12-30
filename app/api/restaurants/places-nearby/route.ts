@@ -14,7 +14,7 @@ const DEFAULT_MAX_RESULTS = 5;
 const MAX_RESULTS_LIMIT = 8;
 
 /** Standard Google Places API v1 Table A food & drink venue types. */
-export const NEARBY_FOOD_PLACE_TYPES = [
+const NEARBY_FOOD_PLACE_TYPES = [
   "restaurant",
   "cafe",
   "bakery",
