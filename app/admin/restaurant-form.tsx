@@ -1,19 +1,21 @@
 "use client";
 
-import { useState, useCallback, useEffect, useRef, useTransition } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { isRedirectError } from "next/dist/client/components/redirect-error";
 import type { Restaurant } from "@/lib/types";
 import { computeOverall, CUISINES, RATING_WEIGHTS, fmt } from "@/lib/utils";
 import { matchCuisineFromGoogleType } from "@/lib/restaurants-query";
+import { compressPhotoFile } from "@/lib/image-compress";
 import PlaceAutocomplete, { type PlacePick } from "@/components/place-autocomplete";
 
 type ReviewPromptData = { placeId: string; note: string | null; name: string };
+type QueuedPhoto = { id: string; file: File; previewUrl: string };
 
 type Props = {
   initial?: Partial<Restaurant>;
-  action: (fd: FormData) => Promise<{ placeId: string | null; note: string | null; name: string } | void>;
+  action: (fd: FormData) => Promise<{ id?: number; placeId: string | null; note: string | null; name: string } | void>;
   submitLabel: string;
   /** Pass existing names to enable duplicate detection (used on "new" page). */
   existingNames?: string[];
@@ -47,7 +49,10 @@ export default function RestaurantForm({ initial, action, submitLabel, existingN
   });
   const [existingPhotos, setExistingPhotos] = useState<string[]>(initial?.photos ?? []);
   const [deletedPhotos, setDeletedPhotos] = useState<string[]>([]);
-  const [newFilePreviews, setNewFilePreviews] = useState<string[]>([]);
+  const [queuedPhotos, setQueuedPhotos] = useState<QueuedPhoto[]>([]);
+  const queuedPhotosRef = useRef<QueuedPhoto[]>(queuedPhotos);
+  queuedPhotosRef.current = queuedPhotos;
+  const savedResultRef = useRef<{ id: number; placeId: string | null; note: string | null; name: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [duplicatePlaceMatch, setDuplicatePlaceMatch] = useState<string | null>(null);
   const [category, setCategory] = useState(initial?.category ?? "Food");
@@ -117,13 +122,27 @@ export default function RestaurantForm({ initial, action, submitLabel, existingN
 
   const handleFilesChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);
-    setNewFilePreviews((prev) => {
-      prev.forEach(URL.revokeObjectURL);
-      return files.map((f) => URL.createObjectURL(f));
+    if (files.length === 0) return;
+    const additions: QueuedPhoto[] = files.map((file) => ({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      file,
+      previewUrl: URL.createObjectURL(file),
+    }));
+    setQueuedPhotos((prev) => [...prev, ...additions]);
+    e.target.value = "";
+  }, []);
+
+  const removeQueuedPhoto = useCallback((id: string) => {
+    setQueuedPhotos((prev) => {
+      const target = prev.find((p) => p.id === id);
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((p) => p.id !== id);
     });
   }, []);
 
-  useEffect(() => () => newFilePreviews.forEach(URL.revokeObjectURL), []);
+  useEffect(() => () => {
+    queuedPhotosRef.current.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+  }, []);
 
   const removeExistingPhoto = useCallback((url: string) => {
     setExistingPhotos((prev) => prev.filter((u) => u !== url));
@@ -132,32 +151,120 @@ export default function RestaurantForm({ initial, action, submitLabel, existingN
 
   const weights = RATING_WEIGHTS[category] ?? RATING_WEIGHTS.Food;
 
-  const [isPending, startTransition] = useTransition();
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveStage, setSaveStage] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [reviewPrompt, setReviewPrompt] = useState<ReviewPromptData | null>(null);
 
-  const handleSubmit = useCallback((e: React.FormEvent<HTMLFormElement>) => {
+  const handleSubmit = useCallback(async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (isSaving) return;
     const fd = new FormData(e.currentTarget);
+    // Photos are compressed client-side and uploaded individually via
+    // /api/admin/restaurants/photos so we never hit Vercel's 4.5 MB payload cap.
+    fd.delete("photos");
     setSubmitError(null);
     if (selectedCuisines.size === 0) {
       setSubmitError("Pick at least one cuisine.");
       return;
     }
-    startTransition(async () => {
-      try {
+    const pendingPhotos = [...queuedPhotos];
+    setIsSaving(true);
+    try {
+      const compressed: { queued: QueuedPhoto; file: File }[] = [];
+      if (pendingPhotos.length > 0) {
+        setSaveStage(
+          pendingPhotos.length === 1
+            ? "Compressing photo…"
+            : `Compressing ${pendingPhotos.length} photos…`,
+        );
+        for (const item of pendingPhotos) {
+          const out = await compressPhotoFile(item.file);
+          compressed.push({ queued: item, file: out });
+        }
+      }
+
+      let saved = savedResultRef.current;
+      if (!saved) {
+        setSaveStage("Saving…");
         const result = await action(fd);
-        if (result?.placeId) {
-          setReviewPrompt({ placeId: result.placeId, note: result.note ?? null, name: result.name });
+        setDeletedPhotos([]);
+        if (result && typeof result.id === "number") {
+          saved = {
+            id: result.id,
+            placeId: result.placeId ?? null,
+            note: result.note ?? null,
+            name: result.name,
+          };
+          if (!initial?.id) {
+            // Remember the newly created restaurant ID so retrying a failed
+            // photo upload does not create a duplicate restaurant row.
+            savedResultRef.current = saved;
+          }
+        } else if (result) {
+          if (result.placeId) {
+            setReviewPrompt({ placeId: result.placeId, note: result.note ?? null, name: result.name });
+          } else {
+            router.push("/admin/restaurants");
+          }
+          return;
         } else {
           router.push("/admin/restaurants");
+          return;
         }
-      } catch (err) {
-        if (isRedirectError(err)) throw err;
-        setSubmitError(err instanceof Error ? err.message : "An unexpected error occurred.");
       }
-    });
-  }, [action, router, selectedCuisines]);
+
+      if (compressed.length > 0 && saved) {
+        for (let i = 0; i < compressed.length; i++) {
+          const { queued, file } = compressed[i];
+          setSaveStage(
+            compressed.length === 1
+              ? "Uploading photo…"
+              : `Uploading photo ${i + 1} of ${compressed.length}…`,
+          );
+          const photoFd = new FormData();
+          photoFd.set("restaurant_id", String(saved.id));
+          photoFd.set("photo", file, file.name);
+          const resp = await fetch("/api/admin/restaurants/photos", {
+            method: "POST",
+            body: photoFd,
+          });
+          if (!resp.ok) {
+            let errMsg = `Photo upload failed (HTTP ${resp.status}).`;
+            try {
+              const json = (await resp.json()) as { error?: string };
+              if (json.error) errMsg = json.error;
+            } catch {
+              // Non-JSON response (e.g. proxy 413 text)
+            }
+            throw new Error(
+              `Restaurant saved, but photo ${i + 1} failed: ${errMsg} Tap "${submitLabel}" to retry remaining photos.`,
+            );
+          }
+          const json = (await resp.json()) as { urls?: string[] };
+          const uploadedUrl = json.urls?.[0];
+          URL.revokeObjectURL(queued.previewUrl);
+          setQueuedPhotos((prev) => prev.filter((p) => p.id !== queued.id));
+          if (uploadedUrl) {
+            setExistingPhotos((prev) => (prev.includes(uploadedUrl) ? prev : [...prev, uploadedUrl]));
+          }
+        }
+      }
+
+      savedResultRef.current = null;
+      if (saved.placeId) {
+        setReviewPrompt({ placeId: saved.placeId, note: saved.note ?? null, name: saved.name });
+      } else {
+        router.push("/admin/restaurants");
+      }
+    } catch (err) {
+      if (isRedirectError(err)) throw err;
+      setSubmitError(err instanceof Error ? err.message : "An unexpected error occurred.");
+    } finally {
+      setIsSaving(false);
+      setSaveStage(null);
+    }
+  }, [action, initial?.id, isSaving, queuedPhotos, router, selectedCuisines, submitLabel]);
 
   // Case-insensitive duplicate check
   const duplicateMatch = existingNames?.find(
@@ -359,7 +466,7 @@ export default function RestaurantForm({ initial, action, submitLabel, existingN
                 <button
                   type="button"
                   onClick={() => removeExistingPhoto(url)}
-                  className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-red-500 text-white text-xs flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
+                  className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-red-500 text-white text-xs flex items-center justify-center sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
                   aria-label="Remove photo"
                 >
                   ×
@@ -368,16 +475,25 @@ export default function RestaurantForm({ initial, action, submitLabel, existingN
             ))}
           </div>
         )}
-        {newFilePreviews.length > 0 && (
+        {queuedPhotos.length > 0 && (
           <div className="flex flex-wrap gap-3 mb-3">
-            {newFilePreviews.map((url, i) => (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                key={i}
-                src={url}
-                alt=""
-                className="w-24 h-24 object-cover rounded-md border border-stone-300 dark:border-stone-700 opacity-70"
-              />
+            {queuedPhotos.map((item) => (
+              <div key={item.id} className="relative group w-24 h-24">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={item.previewUrl}
+                  alt=""
+                  className="w-24 h-24 object-cover rounded-md border border-stone-300 dark:border-stone-700 opacity-85"
+                />
+                <button
+                  type="button"
+                  onClick={() => removeQueuedPhoto(item.id)}
+                  className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-stone-800 text-white text-xs flex items-center justify-center sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
+                  aria-label="Remove selected photo"
+                >
+                  ×
+                </button>
+              </div>
             ))}
           </div>
         )}
@@ -397,10 +513,10 @@ export default function RestaurantForm({ initial, action, submitLabel, existingN
       <div className="sm:col-span-2 flex items-center gap-3 pt-2">
         <button
           type="submit"
-          disabled={isPending}
+          disabled={isSaving}
           className="px-4 py-2 text-sm rounded-md bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-900 hover:opacity-90 disabled:opacity-50"
         >
-          {isPending ? "Saving…" : submitLabel}
+          {isSaving ? (saveStage ?? "Saving…") : submitLabel}
         </button>
         <Link href="/admin" className="text-sm text-stone-500 hover:underline">
           Cancel
