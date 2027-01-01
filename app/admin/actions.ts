@@ -153,6 +153,7 @@ export async function uploadPhotoBuffers(
   const urls: string[] = [];
   for (const raw of buffers) {
     const compressed = await sharp(raw)
+      .rotate()
       .resize({ width: 1800, height: 1800, fit: "inside", withoutEnlargement: true })
       .webp({ quality: 82 })
       .toBuffer();
