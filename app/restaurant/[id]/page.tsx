@@ -1,17 +1,70 @@
 import { Fragment } from "react";
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getSupabase } from "@/lib/supabase";
 import { RESTAURANT_SELECT, mapRestaurantRow } from "@/lib/restaurants-query";
+import { buildRestaurantShareMetadata } from "@/lib/restaurant-card";
 import { fmt, ratingColorClass, slugify } from "@/lib/utils";
 import { computeSelfAverage, perDinerTotals, type ReceiptRow } from "@/lib/restaurant-receipts";
 import type { RestaurantVisit } from "@/lib/types";
 import { isAdmin } from "@/lib/auth";
 import LogVisitButton from "@/components/log-visit-modal";
+import ShareRestaurantButton from "@/components/share-restaurant-modal";
 
 export const dynamic = "force-dynamic";
 
 type Props = { params: Promise<{ id: string }> };
+
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
+  const { id } = await params;
+  const numericId = Number(id);
+  if (!Number.isInteger(numericId) || numericId <= 0) {
+    return { title: "Restaurant Not Found · Anush Mattapalli" };
+  }
+
+  const supabase = getSupabase();
+  const [restRes, visitRes] = await Promise.all([
+    supabase
+      .from("restaurants")
+      .select(RESTAURANT_SELECT)
+      .eq("id", numericId)
+      .single(),
+    supabase
+      .from("restaurant_visits")
+      .select("comment")
+      .eq("restaurant_id", numericId)
+      .not("comment", "is", null)
+      .order("visited_on", { ascending: false })
+      .order("created_at", { ascending: false })
+      .limit(1),
+  ]);
+
+  if (restRes.error || !restRes.data) {
+    return { title: "Restaurant Not Found · Anush Mattapalli" };
+  }
+
+  const r = mapRestaurantRow(restRes.data);
+  const latestVisitComment =
+    (visitRes.data?.[0]?.comment as string | null | undefined) ?? null;
+  const meta = buildRestaurantShareMetadata(r, { latestVisitComment });
+
+  return {
+    title: `${meta.title} · Anush Mattapalli`,
+    description: meta.description,
+    openGraph: {
+      title: meta.title,
+      description: meta.description,
+      type: "website",
+      url: `/restaurant/${r.id}`,
+    },
+    twitter: {
+      card: "summary_large_image",
+      title: meta.title,
+      description: meta.description,
+    },
+  };
+}
 
 export default async function RestaurantDetail({ params }: Props) {
   const { id } = await params;
@@ -19,34 +72,39 @@ export default async function RestaurantDetail({ params }: Props) {
   if (!Number.isFinite(numericId)) notFound();
 
   const supabase = getSupabase();
-  const [{ data, error }, { data: receiptData }, { data: visitData }, admin] = await Promise.all([
+  const admin = await isAdmin();
+
+  const [{ data, error }, { data: visitData }, receiptRes] = await Promise.all([
     supabase
       .from("restaurants")
       .select(RESTAURANT_SELECT)
       .eq("id", numericId)
       .single(),
     supabase
-      .from("receipts")
-      .select(
-        "id, visited_on, subtotal, tax, tip, total, created_at, items:receipt_items(id, name, price, qty, assignments:receipt_item_diners(diner_id, share, diner:diners(name)))",
-      )
-      .eq("restaurant_id", numericId)
-      .order("visited_on", { ascending: false, nullsFirst: false })
-      .order("created_at", { ascending: false }),
-    supabase
       .from("restaurant_visits")
       .select("id, restaurant_id, visited_on, comment, food, value, service, ambiance, vegan_options, overall, created_at")
       .eq("restaurant_id", numericId)
       .order("visited_on", { ascending: false })
       .order("created_at", { ascending: false }),
-    isAdmin(),
+    admin
+      ? supabase
+          .from("receipts")
+          .select(
+            "id, visited_on, subtotal, tax, tip, total, created_at, items:receipt_items(id, name, price, qty, assignments:receipt_item_diners(diner_id, share, diner:diners(name)))",
+          )
+          .eq("restaurant_id", numericId)
+          .order("visited_on", { ascending: false, nullsFirst: false })
+          .order("created_at", { ascending: false })
+      : Promise.resolve({ data: null }),
   ]);
 
   if (error || !data) notFound();
   const r = mapRestaurantRow(data);
-  const receipts = (receiptData ?? []) as ReceiptRow[];
+  const receipts = admin ? ((receiptRes.data ?? []) as ReceiptRow[]) : [];
   const visits = (visitData ?? []) as RestaurantVisit[];
-  const anushSpend = computeSelfAverage(receipts, "Anush");
+  const anushSpend = admin ? computeSelfAverage(receipts, "Anush") : null;
+  const latestVisitComment = visits.find((v) => v.comment?.trim())?.comment ?? null;
+  const shareMeta = buildRestaurantShareMetadata(r, { latestVisitComment });
 
   const rows: { label: string; value: number | null }[] = [
     { label: "Food", value: r.food },
@@ -63,28 +121,37 @@ export default async function RestaurantDetail({ params }: Props) {
           ← All restaurants
         </Link>
       </nav>
-      <header className="mb-6">
-        <h1 className="text-3xl font-bold tracking-tight">{r.name}</h1>
-        <p className="mt-1 text-stone-500 text-sm">
-          <Link href={`/city/${slugify(r.city)}`} className="hover:underline">
-            {r.city}
-          </Link>
-          {" · "}
-          {r.cuisines.length > 0 ? (
-            <>
-              {r.cuisines.map((c, i) => (
-                <Fragment key={c}>
-                  {i > 0 && ", "}
-                  <Link href={`/cuisine/${slugify(c)}`} className="hover:underline">
-                    {c}
-                  </Link>
-                </Fragment>
-              ))}
-              {" · "}
-            </>
-          ) : null}
-          <span>{r.category}</span>
-        </p>
+      <header className="mb-6 flex items-start justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-bold tracking-tight">{r.name}</h1>
+          <p className="mt-1 text-stone-500 text-sm">
+            <Link href={`/city/${slugify(r.city)}`} className="hover:underline">
+              {r.city}
+            </Link>
+            {" · "}
+            {r.cuisines.length > 0 ? (
+              <>
+                {r.cuisines.map((c, i) => (
+                  <Fragment key={c}>
+                    {i > 0 && ", "}
+                    <Link href={`/cuisine/${slugify(c)}`} className="hover:underline">
+                      {c}
+                    </Link>
+                  </Fragment>
+                ))}
+                {" · "}
+              </>
+            ) : null}
+            <span>{r.category}</span>
+          </p>
+        </div>
+        <ShareRestaurantButton
+          restaurantId={r.id}
+          restaurantName={r.name}
+          shareTitle={shareMeta.title}
+          shareText={shareMeta.shareText}
+          photos={r.photos ?? []}
+        />
       </header>
 
       <div className="rounded-md border border-stone-200 dark:border-stone-800 p-6 mb-6 bg-white dark:bg-stone-900">
@@ -203,7 +270,7 @@ export default async function RestaurantDetail({ params }: Props) {
         </div>
       )}
 
-      {receipts.length > 0 && (
+      {admin && receipts.length > 0 && (
         <div className="rounded-md border border-stone-200 dark:border-stone-800 p-6 bg-white dark:bg-stone-900 mb-6">
           <div className="flex items-baseline justify-between mb-3">
             <h2 className="text-sm uppercase tracking-wide text-stone-500">Receipts</h2>
