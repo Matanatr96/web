@@ -2,7 +2,11 @@ import { NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
 import { isAdmin } from "@/lib/auth";
 import { getServiceClient } from "@/lib/supabase";
-import { computeOverall } from "@/lib/utils";
+import {
+  computeOverallForPlaceTypes,
+  normalizePlaceType,
+  normalizePlaceTypes,
+} from "@/lib/utils";
 import {
   addCuisine,
   createRestaurant,
@@ -32,14 +36,19 @@ type CreateOrUpdateRestaurantPayload = {
   name: string;
   city: string;
   category?: string;
-  cuisines: string[];
+  place_types?: string[];
+  cuisines?: string[];
   unrated?: boolean;
   food?: number | null;
+  drinks?: number | null;
+  dessert?: number | null;
   value?: number | null;
   service?: number | null;
   ambiance?: number | null;
   vegan_options?: number | null;
   overall?: number | null;
+  sound_level?: string | null;
+  vibe_tags?: string[];
   note?: string | null;
   last_visited?: string | null;
   address?: string | null;
@@ -63,10 +72,14 @@ type LogVisitPayload = {
   visited_on?: string | null;
   comment?: string | null;
   food?: number | null;
+  drinks?: number | null;
+  dessert?: number | null;
   value?: number | null;
   service?: number | null;
   ambiance?: number | null;
   vegan_options?: number | null;
+  sound_level?: string | null;
+  vibe_tags?: string[];
   attach_receipt_id?: number | null;
 };
 
@@ -83,20 +96,28 @@ type UpdateVisitPayload = {
   visited_on?: string | null;
   comment?: string | null;
   food?: number | null;
+  drinks?: number | null;
+  dessert?: number | null;
   value?: number | null;
   service?: number | null;
   ambiance?: number | null;
   vegan_options?: number | null;
+  sound_level?: string | null;
+  vibe_tags?: string[];
 };
 
 type RecalibrateRatingsPayload = {
   action: "recalibrate_ratings";
   restaurant_id: number;
-  food: number;
-  value: number;
-  service: number;
-  ambiance: number;
-  vegan_options: number;
+  food?: number | null;
+  drinks?: number | null;
+  dessert?: number | null;
+  value?: number | null;
+  service?: number | null;
+  ambiance?: number | null;
+  vegan_options?: number | null;
+  sound_level?: string | null;
+  vibe_tags?: string[];
 };
 
 type AddCuisinePayload = {
@@ -156,8 +177,15 @@ export async function POST(req: Request) {
         const fd = new FormData();
         fd.set("name", (body.name ?? "").trim());
         fd.set("city", (body.city ?? "").trim());
-        const category = (body.category ?? "Food").trim() || "Food";
-        fd.set("category", category);
+
+        const fromPlaceTypes = normalizePlaceTypes(body.place_types);
+        const fallbackType = normalizePlaceType(body.category ?? "Restaurant") ?? "Restaurant";
+        const placeTypes = fromPlaceTypes.length > 0 ? fromPlaceTypes : [fallbackType];
+
+        fd.set("category", placeTypes[0]);
+        for (const pt of placeTypes) {
+          fd.append("place_type", pt);
+        }
 
         const cuisines = Array.from(
           new Set((body.cuisines ?? []).map((c) => c.trim()).filter(Boolean)),
@@ -166,9 +194,22 @@ export async function POST(req: Request) {
           fd.append("cuisine", c);
         }
 
+        if (body.sound_level != null && body.sound_level.trim() !== "") {
+          fd.set("sound_level", body.sound_level.trim());
+        }
+
+        const vibeTags = Array.from(
+          new Set((body.vibe_tags ?? []).map((t) => t.trim()).filter(Boolean)),
+        );
+        for (const tag of vibeTags) {
+          fd.append("vibe_tag", tag);
+        }
+
         const isUnrated =
           body.unrated === true ||
           (body.food == null &&
+            body.drinks == null &&
+            body.dessert == null &&
             body.value == null &&
             body.service == null &&
             body.ambiance == null &&
@@ -178,14 +219,18 @@ export async function POST(req: Request) {
           fd.set("unrated", "true");
         } else {
           appendNullableNum(fd, "food", body.food);
+          appendNullableNum(fd, "drinks", body.drinks);
+          appendNullableNum(fd, "dessert", body.dessert);
           appendNullableNum(fd, "value", body.value);
           appendNullableNum(fd, "service", body.service);
           appendNullableNum(fd, "ambiance", body.ambiance);
           appendNullableNum(fd, "vegan_options", body.vegan_options);
           const computed =
             body.overall ??
-            computeOverall(category, {
+            computeOverallForPlaceTypes(placeTypes, {
               food: body.food ?? null,
+              drinks: body.drinks ?? null,
+              dessert: body.dessert ?? null,
               value: body.value ?? null,
               service: body.service ?? null,
               ambiance: body.ambiance ?? null,
@@ -267,10 +312,18 @@ export async function POST(req: Request) {
         if (body.visited_on) fd.set("visited_on", body.visited_on);
         if (body.comment != null) fd.set("comment", body.comment);
         appendNullableNum(fd, "food", body.food);
+        appendNullableNum(fd, "drinks", body.drinks);
+        appendNullableNum(fd, "dessert", body.dessert);
         appendNullableNum(fd, "value", body.value);
         appendNullableNum(fd, "service", body.service);
         appendNullableNum(fd, "ambiance", body.ambiance);
         appendNullableNum(fd, "vegan_options", body.vegan_options);
+        if ("sound_level" in body) {
+          fd.set("sound_level", body.sound_level ?? "");
+        }
+        if ("vibe_tags" in body) {
+          fd.set("vibe_tags", JSON.stringify(body.vibe_tags ?? []));
+        }
 
         await logVisit(body.restaurant_id, fd);
 
@@ -319,10 +372,18 @@ export async function POST(req: Request) {
         if (body.visited_on) fd.set("visited_on", body.visited_on);
         if ("comment" in body) fd.set("comment", body.comment ?? "");
         appendNullableNum(fd, "food", body.food);
+        appendNullableNum(fd, "drinks", body.drinks);
+        appendNullableNum(fd, "dessert", body.dessert);
         appendNullableNum(fd, "value", body.value);
         appendNullableNum(fd, "service", body.service);
         appendNullableNum(fd, "ambiance", body.ambiance);
         appendNullableNum(fd, "vegan_options", body.vegan_options);
+        if ("sound_level" in body) {
+          fd.set("sound_level", body.sound_level ?? "");
+        }
+        if ("vibe_tags" in body) {
+          fd.set("vibe_tags", JSON.stringify(body.vibe_tags ?? []));
+        }
 
         await updateVisit(body.visit_id, body.restaurant_id, fd);
         return NextResponse.json({
@@ -341,10 +402,18 @@ export async function POST(req: Request) {
         }
         const fd = new FormData();
         appendNullableNum(fd, "food", body.food);
+        appendNullableNum(fd, "drinks", body.drinks);
+        appendNullableNum(fd, "dessert", body.dessert);
         appendNullableNum(fd, "value", body.value);
         appendNullableNum(fd, "service", body.service);
         appendNullableNum(fd, "ambiance", body.ambiance);
         appendNullableNum(fd, "vegan_options", body.vegan_options);
+        if ("sound_level" in body) {
+          fd.set("sound_level", body.sound_level ?? "");
+        }
+        if ("vibe_tags" in body) {
+          fd.set("vibe_tags", JSON.stringify(body.vibe_tags ?? []));
+        }
 
         await recalibrateRestaurantRatings(body.restaurant_id, fd);
         return NextResponse.json({

@@ -1,20 +1,36 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import type { Restaurant } from "@/lib/types";
+import Link from "next/link";
+import { PLACE_TYPES, type PlaceType, type Restaurant } from "@/lib/types";
+import {
+  computeLensScore,
+  fmt,
+  getPlaceTypes,
+  ratingColorClass,
+  requiresCuisine,
+} from "@/lib/utils";
 import {
   isRatedRestaurant,
   pickRandom,
   suggestPersonalRestaurants,
 } from "@/lib/restaurants-query";
 
-type Step = "city" | "category" | "cuisine" | "results";
-
-const CATEGORIES = ["Food", "Drink", "Dessert"] as const;
-type Category = (typeof CATEGORIES)[number];
+type Step = "city" | "placeType" | "cuisine" | "results";
 
 const MAX_OPTIONS = 3;
 const MAX_RESULTS = 4;
+
+const PLACE_TYPE_BADGE: Record<PlaceType, string> = {
+  Restaurant:
+    "bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-200 dark:border-amber-800",
+  Cafe:
+    "bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-200 dark:border-emerald-800",
+  Bar:
+    "bg-violet-50 text-violet-800 border-violet-200 dark:bg-violet-950/50 dark:text-violet-200 dark:border-violet-800",
+  Dessert:
+    "bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-950/50 dark:text-rose-200 dark:border-rose-800",
+};
 
 type PlacesSuggestion = {
   place_id: string;
@@ -29,8 +45,8 @@ type PlacesSuggestion = {
 export default function SuggestionsQuiz({ restaurants }: { restaurants: Restaurant[] }) {
   const [step, setStep] = useState<Step>("city");
   const [city, setCity] = useState<string | null>(null);
+  const [placeType, setPlaceType] = useState<PlaceType | null>(null);
   const [cuisine, setCuisine] = useState<string | null>(null);
-  const [category, setCategory] = useState<Category | null>(null);
   const [cuisineShuffle, setCuisineShuffle] = useState(0);
 
   const ratedRestaurants = useMemo(
@@ -42,69 +58,96 @@ export default function SuggestionsQuiz({ restaurants }: { restaurants: Restaura
     return Array.from(new Set(ratedRestaurants.map((r) => r.city))).sort();
   }, [ratedRestaurants]);
 
-  const categoriesAvailable = useMemo(() => {
+  const placeTypesAvailable = useMemo(() => {
     if (!city) return [];
-    const set = new Set(
-      ratedRestaurants.filter((r) => r.city === city).map((r) => r.category),
-    );
-    return CATEGORIES.filter((c) => set.has(c));
+    const set = new Set<PlaceType>();
+    for (const r of ratedRestaurants) {
+      if (r.city !== city) continue;
+      for (const pt of getPlaceTypes(r)) set.add(pt);
+    }
+    return PLACE_TYPES.filter((pt) => set.has(pt));
   }, [ratedRestaurants, city]);
 
   const cuisinesInCity = useMemo(() => {
-    if (!city || !category) return [];
+    if (!city || !placeType) return [];
     return Array.from(
       new Set(
         ratedRestaurants
-          .filter((r) => r.city === city && r.category === category)
+          .filter((r) => r.city === city && getPlaceTypes(r).includes(placeType))
           .flatMap((r) => r.cuisines),
       ),
     ).sort();
-  }, [ratedRestaurants, city, category]);
+  }, [ratedRestaurants, city, placeType]);
 
   const cuisineOptions = useMemo(
     () => pickRandom(cuisinesInCity, MAX_OPTIONS, cuisineShuffle),
-    [cuisinesInCity, cuisineShuffle]
+    [cuisinesInCity, cuisineShuffle],
   );
 
+  const cuisineStepSkipped = Boolean(placeType && cuisinesInCity.length === 0);
+
   const results = useMemo(() => {
-    if (!city || !cuisine || !category) return [];
+    if (!city || !placeType) return [];
     return suggestPersonalRestaurants(restaurants, {
       city,
-      cuisine,
-      category,
+      placeType,
+      cuisine: cuisine ?? undefined,
       mode: "rated",
       maxResults: MAX_RESULTS,
     });
-  }, [restaurants, city, cuisine, category]);
+  }, [restaurants, city, placeType, cuisine]);
 
   function reset() {
     setStep("city");
     setCity(null);
+    setPlaceType(null);
     setCuisine(null);
-    setCategory(null);
   }
 
   function back() {
-    if (step === "category") {
-      setCategory(null);
+    if (step === "placeType") {
+      setPlaceType(null);
       setStep("city");
     } else if (step === "cuisine") {
       setCuisine(null);
-      setStep("category");
+      setStep("placeType");
     } else if (step === "results") {
-      setStep("cuisine");
+      if (cuisineStepSkipped) {
+        setCuisine(null);
+        setStep("placeType");
+      } else {
+        setStep("cuisine");
+      }
     }
   }
 
   function jumpTo(target: Step) {
     if (target === "city") {
-      setCategory(null);
+      setPlaceType(null);
       setCuisine(null);
       setStep("city");
-    } else if (target === "category" && city) {
+    } else if (target === "placeType" && city) {
       setCuisine(null);
-      setStep("category");
-    } else if (target === "cuisine" && city && category) {
+      setStep("placeType");
+    } else if (target === "cuisine" && city && placeType && !cuisineStepSkipped) {
+      setStep("cuisine");
+    }
+  }
+
+  function handlePickPlaceType(picked: PlaceType) {
+    setPlaceType(picked);
+    setCuisine(null);
+    setCuisineShuffle(0);
+    const matchingCuisines = Array.from(
+      new Set(
+        ratedRestaurants
+          .filter((r) => r.city === city && getPlaceTypes(r).includes(picked))
+          .flatMap((r) => r.cuisines),
+      ),
+    );
+    if (matchingCuisines.length === 0) {
+      setStep("results");
+    } else {
       setStep("cuisine");
     }
   }
@@ -113,10 +156,11 @@ export default function SuggestionsQuiz({ restaurants }: { restaurants: Restaura
     <div className="rounded-lg border border-stone-200 dark:border-stone-800 p-6">
       <Stepper
         current={step}
+        showCuisine={!cuisineStepSkipped}
         completed={{
           city: city !== null,
-          cuisine: cuisine !== null,
-          category: category !== null,
+          placeType: placeType !== null,
+          cuisine: cuisine !== null || step === "results",
         }}
         onJump={jumpTo}
       />
@@ -127,37 +171,34 @@ export default function SuggestionsQuiz({ restaurants }: { restaurants: Restaura
           onPick={(c) => {
             setCity(c);
             setCuisineShuffle(0);
-            setStep("category");
+            setStep("placeType");
           }}
         />
       )}
 
-      {step === "category" && (
+      {step === "placeType" && (
         <>
-          {categoriesAvailable.length === 0 ? (
+          {placeTypesAvailable.length === 0 ? (
             <NoMatch onBack={back} onReset={reset} />
           ) : (
             <Question
-              title="Food, drink, or dessert?"
-              options={categoriesAvailable}
-              onPick={(c) => {
-                setCategory(c as Category);
-                setCuisineShuffle(0);
-                setStep("cuisine");
-              }}
+              title="Restaurant, cafe, bar, or dessert?"
+              options={placeTypesAvailable}
+              columns={placeTypesAvailable.length === 4 ? 4 : 3}
+              onPick={(pt) => handlePickPlaceType(pt as PlaceType)}
               onBack={back}
             />
           )}
         </>
       )}
 
-      {step === "cuisine" && (
+      {step === "cuisine" && placeType && (
         <Question
           title="What cuisine are you feeling?"
           subtitle={
             cuisinesInCity.length > MAX_OPTIONS
-              ? `${category} cuisines I've rated in ${city}.`
-              : `All ${category?.toLowerCase()} cuisines I've rated in ${city}.`
+              ? `${placeType} cuisines I've rated in ${city}.`
+              : `All ${placeType.toLowerCase()} cuisines I've rated in ${city}.`
           }
           options={cuisineOptions}
           onPick={(c) => {
@@ -169,16 +210,29 @@ export default function SuggestionsQuiz({ restaurants }: { restaurants: Restaura
               ? () => setCuisineShuffle((s) => s + 1)
               : undefined
           }
+          skipLabel={
+            !requiresCuisine([placeType])
+              ? `Any ${placeType.toLowerCase()} (include spots without a cuisine)`
+              : undefined
+          }
+          onSkip={
+            !requiresCuisine([placeType])
+              ? () => {
+                  setCuisine(null);
+                  setStep("results");
+                }
+              : undefined
+          }
           onBack={back}
         />
       )}
 
-      {step === "results" && (
+      {step === "results" && city && placeType && (
         <Results
           restaurants={results}
-          city={city!}
-          cuisine={cuisine!}
-          category={category!}
+          city={city}
+          cuisine={cuisine}
+          placeType={placeType}
           onBack={back}
           onReset={reset}
         />
@@ -191,14 +245,14 @@ function Results({
   restaurants,
   city,
   cuisine,
-  category,
+  placeType,
   onBack,
   onReset,
 }: {
   restaurants: Restaurant[];
   city: string;
-  cuisine: string;
-  category: Category;
+  cuisine: string | null;
+  placeType: PlaceType;
   onBack: () => void;
   onReset: () => void;
 }) {
@@ -216,7 +270,12 @@ function Results({
         const res = await fetch("/api/restaurants/places-suggest", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ city, cuisine, category }),
+          body: JSON.stringify({
+            city,
+            cuisine: cuisine ?? "",
+            placeType,
+            category: placeType,
+          }),
         });
         if (!res.ok) {
           const body = await res.json().catch(() => ({}));
@@ -236,14 +295,14 @@ function Results({
     return <NoMatch onBack={onBack} onReset={onReset} />;
   }
 
+  const headingParts = [placeType, cuisine, city].filter(Boolean);
+
   return (
     <div>
-      <h2 className="text-xl font-semibold">
-        {category} · {cuisine} · {city}
-      </h2>
+      <h2 className="text-xl font-semibold">{headingParts.join(" · ")}</h2>
       <p className="text-sm text-stone-500 mt-1">
-        {restaurants.length} {restaurants.length === 1 ? "pick" : "picks"} from
-        your ratings.
+        {restaurants.length} {restaurants.length === 1 ? "pick" : "picks"} ranked by{" "}
+        {placeType} score.
       </p>
 
       <label className="mt-4 flex items-center gap-2 text-sm cursor-pointer select-none">
@@ -262,41 +321,73 @@ function Results({
             My picks
           </h3>
           <ul className="mt-3 space-y-3">
-            {restaurants.map((r) => (
-              <li
-                key={r.id}
-                className="rounded-lg border border-stone-200 dark:border-stone-800 p-4"
-              >
-                <div className="flex items-start justify-between gap-4">
-                  <div className="font-semibold">
-                    {r.place_id || (r.lat && r.lng) ? (
-                      <a
-                        href={
-                          r.place_id
-                            ? `https://www.google.com/maps/place/?q=place_id:${r.place_id}`
-                            : `https://www.google.com/maps?q=${r.lat},${r.lng}`
-                        }
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="hover:underline"
-                      >
-                        {r.name}
-                      </a>
-                    ) : (
-                      r.name
-                    )}
+            {restaurants.map((r) => {
+              const lensScore = computeLensScore(placeType, r) ?? r.overall;
+              const types = getPlaceTypes(r);
+              return (
+                <li
+                  key={r.id}
+                  className="rounded-lg border border-stone-200 dark:border-stone-800 p-4"
+                >
+                  <div className="flex items-start justify-between gap-4">
+                    <div>
+                      <div className="font-semibold flex items-center gap-2 flex-wrap">
+                        <Link href={`/restaurant/${r.id}`} className="hover:underline">
+                          {r.name}
+                        </Link>
+                        {(r.place_id || (r.lat && r.lng)) && (
+                          <a
+                            href={
+                              r.place_id
+                                ? `https://www.google.com/maps/place/?q=place_id:${r.place_id}`
+                                : `https://www.google.com/maps?q=${r.lat},${r.lng}`
+                            }
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-xs font-normal text-stone-400 hover:underline"
+                          >
+                            Maps ↗
+                          </a>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                        {types.map((pt) => (
+                          <span
+                            key={pt}
+                            className={`text-[10px] px-1.5 py-0.5 rounded-full border font-medium leading-none ${PLACE_TYPE_BADGE[pt]}`}
+                          >
+                            {pt}
+                          </span>
+                        ))}
+                        {r.sound_level && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-400 leading-none">
+                            {r.sound_level}
+                          </span>
+                        )}
+                        {(r.vibe_tags ?? []).map((tag) => (
+                          <span
+                            key={tag}
+                            className="text-[10px] px-1.5 py-0.5 rounded-full border border-stone-200 dark:border-stone-700 text-stone-500 dark:text-stone-400 leading-none"
+                          >
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    <div
+                      className={`text-sm font-mono font-semibold tabular-nums ${ratingColorClass(lensScore)}`}
+                    >
+                      {fmt(lensScore, 2)}
+                    </div>
                   </div>
-                  <div className="text-sm font-mono tabular-nums">
-                    {Number(r.overall).toFixed(2)}
-                  </div>
-                </div>
-                {r.note && (
-                  <p className="text-sm text-stone-600 dark:text-stone-400 mt-2">
-                    {r.note}
-                  </p>
-                )}
-              </li>
-            ))}
+                  {r.note && (
+                    <p className="text-sm text-stone-600 dark:text-stone-400 mt-2">
+                      {r.note}
+                    </p>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         </>
       )}
@@ -309,9 +400,7 @@ function Results({
           {loading && (
             <p className="mt-3 text-sm text-stone-500">Searching Google Places…</p>
           )}
-          {error && (
-            <p className="mt-3 text-sm text-red-600">{error}</p>
-          )}
+          {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
           {!loading && !error && untried && untried.length === 0 && (
             <p className="mt-3 text-sm text-stone-500">
               No untried vegan-friendly places matched. Try a different combo.
@@ -406,17 +495,19 @@ function CityPicker({
 
 function Stepper({
   current,
+  showCuisine,
   completed,
   onJump,
 }: {
   current: Step;
-  completed: { city: boolean; cuisine: boolean; category: boolean };
+  showCuisine: boolean;
+  completed: { city: boolean; placeType: boolean; cuisine: boolean };
   onJump: (step: Step) => void;
 }) {
   const steps: { key: Step; label: string }[] = [
     { key: "city", label: "City" },
-    { key: "category", label: "Type" },
-    { key: "cuisine", label: "Cuisine" },
+    { key: "placeType", label: "Type" },
+    ...(showCuisine ? [{ key: "cuisine" as const, label: "Cuisine" }] : []),
     { key: "results", label: "Picks" },
   ];
   const idx = steps.findIndex((s) => s.key === current);
@@ -425,8 +516,8 @@ function Stepper({
     if (key === current) return false;
     if (key === "results") return false;
     if (key === "city") return true;
-    if (key === "category") return completed.city;
-    if (key === "cuisine") return completed.city && completed.category;
+    if (key === "placeType") return completed.city;
+    if (key === "cuisine") return completed.city && completed.placeType && showCuisine;
     return false;
   }
 
@@ -462,15 +553,21 @@ function Question({
   title,
   subtitle,
   options,
+  columns = 3,
   onPick,
   onReshuffle,
+  skipLabel,
+  onSkip,
   onBack,
 }: {
   title: string;
   subtitle?: string;
   options: string[];
+  columns?: 3 | 4;
   onPick: (value: string) => void;
   onReshuffle?: () => void;
+  skipLabel?: string;
+  onSkip?: () => void;
   onBack?: () => void;
 }) {
   return (
@@ -478,7 +575,11 @@ function Question({
       <h2 className="text-xl font-semibold">{title}</h2>
       {subtitle && <p className="text-sm text-stone-500 mt-1">{subtitle}</p>}
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-5">
+      <div
+        className={`grid grid-cols-1 ${
+          columns === 4 ? "sm:grid-cols-4" : "sm:grid-cols-3"
+        } gap-3 mt-5`}
+      >
         {options.map((opt) => (
           <button
             key={opt}
@@ -490,6 +591,16 @@ function Question({
         ))}
       </div>
 
+      {onSkip && skipLabel && (
+        <button
+          type="button"
+          onClick={onSkip}
+          className="mt-3 w-full rounded-lg border border-dashed border-stone-300 dark:border-stone-700 px-4 py-3 text-sm text-stone-600 dark:text-stone-400 hover:bg-stone-50 dark:hover:bg-stone-900 transition"
+        >
+          {skipLabel}
+        </button>
+      )}
+
       <div className="flex gap-3 mt-6 text-sm">
         {onBack && (
           <button onClick={onBack} className="text-stone-500 hover:underline">
@@ -497,10 +608,7 @@ function Question({
           </button>
         )}
         {onReshuffle && (
-          <button
-            onClick={onReshuffle}
-            className="text-stone-500 hover:underline"
-          >
+          <button onClick={onReshuffle} className="text-stone-500 hover:underline">
             ↻ Reshuffle
           </button>
         )}
@@ -527,4 +635,3 @@ function NoMatch({ onBack, onReset }: { onBack: () => void; onReset: () => void 
     </div>
   );
 }
-

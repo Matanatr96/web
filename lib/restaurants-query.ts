@@ -1,4 +1,10 @@
-import type { Restaurant } from "@/lib/types";
+import type { PlaceType, RatingDimension, Restaurant } from "@/lib/types";
+import {
+  computeLensScore,
+  getPlaceTypes,
+  normalizePlaceType,
+  normalizeSoundLevel,
+} from "@/lib/utils";
 
 /**
  * Supabase select string for restaurants that embeds the cuisines join table.
@@ -7,7 +13,15 @@ import type { Restaurant } from "@/lib/types";
  */
 export const RESTAURANT_SELECT = "*, restaurant_cuisines(cuisine_name)";
 
-type RawRow = Omit<Restaurant, "cuisines"> & {
+type RawRow = Omit<
+  Restaurant,
+  "cuisines" | "place_types" | "drinks" | "dessert" | "sound_level" | "vibe_tags"
+> & {
+  place_types?: string[] | null;
+  drinks?: number | null;
+  dessert?: number | null;
+  sound_level?: string | null;
+  vibe_tags?: string[] | null;
   restaurant_cuisines?: { cuisine_name: string }[] | null;
 };
 
@@ -17,7 +31,64 @@ export function mapRestaurantRow(row: unknown): Restaurant {
   const cuisines = (restaurant_cuisines ?? [])
     .map((rc) => rc.cuisine_name)
     .sort((a, b) => a.localeCompare(b));
-  return { ...rest, cuisines };
+  const place_types = getPlaceTypes({
+    place_types: rest.place_types,
+    category: rest.category,
+  });
+  const vibe_tags = Array.isArray(rest.vibe_tags)
+    ? rest.vibe_tags.map((t) => String(t).trim()).filter(Boolean)
+    : [];
+  return {
+    ...rest,
+    place_types,
+    drinks: rest.drinks ?? null,
+    dessert: rest.dessert ?? null,
+    sound_level: normalizeSoundLevel(rest.sound_level),
+    vibe_tags,
+    cuisines,
+  };
+}
+
+const CAFE_GOOGLE_TYPES = new Set(["coffee_shop", "cafe", "tea_house"]);
+const BAR_GOOGLE_TYPES = new Set(["bar", "cocktail_bar", "wine_bar", "pub", "brewery"]);
+const DESSERT_GOOGLE_TYPES = new Set(["ice_cream_shop", "dessert_shop", "donut_shop"]);
+const BAKERY_GOOGLE_TYPES = new Set(["bakery"]);
+
+function normalizeGoogleTypeToken(raw: string): string {
+  return raw
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim()
+    .replace(/[\s-]+/g, "_");
+}
+
+/**
+ * Suggest canonical Place Types from a Google Places primary type (display name
+ * and/or raw enum).
+ *
+ * Mapping (shared 1:1 with iOS):
+ * - `coffee_shop` / `cafe` / `tea_house` -> `["Cafe"]`
+ * - `bar` / `cocktail_bar` / `wine_bar` / `pub` / `brewery` -> `["Bar"]`
+ * - `ice_cream_shop` / `dessert_shop` / `donut_shop` -> `["Dessert"]`
+ * - `bakery` -> `["Cafe", "Dessert"]`
+ * - otherwise -> `["Restaurant"]`
+ */
+export function suggestPlaceTypesFromGoogleType(
+  googleType: string | undefined | null,
+  googleTypeRaw: string | undefined | null,
+): PlaceType[] {
+  const signals = [googleTypeRaw, googleType]
+    .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+    .map(normalizeGoogleTypeToken);
+
+  for (const token of signals) {
+    if (CAFE_GOOGLE_TYPES.has(token)) return ["Cafe"];
+    if (BAR_GOOGLE_TYPES.has(token)) return ["Bar"];
+    if (DESSERT_GOOGLE_TYPES.has(token)) return ["Dessert"];
+    if (BAKERY_GOOGLE_TYPES.has(token)) return ["Cafe", "Dessert"];
+  }
+  return ["Restaurant"];
 }
 
 /**
@@ -26,12 +97,12 @@ export function mapRestaurantRow(row: unknown): Restaurant {
  * underscore-stripped signals (matching how `matchCuisineFromGoogleType`
  * normalizes its inputs); values are canonical cuisine names.
  *
- * Add an entry here when you spot a Google type that the fuzzy matcher
- * misses but obviously belongs under an existing cuisine.
+ * Note: Cafe is now a Place Type (not a cuisine), so coffee_shop / tea_house
+ * no longer alias to a "Cafe" cuisine.
  */
 export const GOOGLE_TYPE_CUISINE_ALIASES: Record<string, string> = {
-  "coffee shop": "Cafe",
-  "tea house": "Cafe",
+  "bakery": "Pastries",
+  "pastry shop": "Pastries",
   "greek restaurant": "Mediterranean",
   "pakistani restaurant": "Indian",
 };
@@ -96,6 +167,7 @@ export type AdminRestaurantFilterParams = {
   city?: string;
   cuisine?: string;
   category?: string;
+  placeType?: string;
   status?: AdminStatusFilter;
   sortKey?: AdminSortKey;
   sortDir?: SortDir;
@@ -105,7 +177,7 @@ export type AdminRestaurantFilterParams = {
  * Filter and sort restaurants for the `/admin/restaurants` management table.
  *
  * @param restaurants - Full list of restaurant records.
- * @param params - Search query, city/cuisine/category/status filters, and sort column/direction.
+ * @param params - Search query, city/cuisine/category/placeType/status filters, and sort column/direction.
  * @returns Filtered and sorted array of restaurants.
  */
 export function filterAdminRestaurants(
@@ -116,13 +188,27 @@ export function filterAdminRestaurants(
   const city = params.city ?? "";
   const cuisine = params.cuisine ?? "";
   const category = params.category ?? "";
+  const placeType = params.placeType ?? "";
   const status = params.status ?? "";
   const sortKey = params.sortKey ?? "overall";
   const sortDir = params.sortDir ?? "desc";
 
+  const normCategory = normalizePlaceType(category);
+  const normPlaceType = normalizePlaceType(placeType);
+
   const list = restaurants.filter((r) => {
+    const types = getPlaceTypes(r);
     if (q) {
-      const haystack = [r.name, r.city, r.category, ...r.cuisines]
+      const haystack = [
+        r.name,
+        r.city,
+        r.category,
+        ...types,
+        ...r.cuisines,
+        r.sound_level,
+        ...(r.vibe_tags ?? []),
+        r.note,
+      ]
         .filter(Boolean)
         .join(" ")
         .toLowerCase();
@@ -130,9 +216,16 @@ export function filterAdminRestaurants(
     }
     if (city && r.city !== city) return false;
     if (cuisine && !r.cuisines.includes(cuisine)) return false;
-    if (category && r.category !== category) return false;
-    if (status === "unrated" && r.food !== null) return false;
-    if (status === "rated" && r.food === null) return false;
+    if (category) {
+      const matchesLegacy = r.category === category;
+      const matchesType = normCategory !== null && types.includes(normCategory);
+      if (!matchesLegacy && !matchesType) return false;
+    }
+    if (placeType) {
+      if (!normPlaceType || !types.includes(normPlaceType)) return false;
+    }
+    if (status === "unrated" && isRatedRestaurant(r)) return false;
+    if (status === "rated" && !isRatedRestaurant(r)) return false;
     if (status === "missing_coords" && r.lat !== null && r.lng !== null) return false;
     if (status === "missing_cuisine" && r.cuisines.length > 0) return false;
     return true;
@@ -156,18 +249,32 @@ export function filterAdminRestaurants(
 
 /**
  * Determine whether a restaurant has been rated (as opposed to an unrated
- * "Want to Go" bookmark stub where `food` is null and `overall` is 0).
+ * "Want to Go" bookmark stub where all 7 rating dimensions are null and
+ * `overall` is 0).
  *
- * @param r - Restaurant record (or object containing the `food` rating field).
- * @returns True when `food` is non-null, false for unrated bookmarks.
+ * Returns true if ANY of the 7 rating dimensions is non-null OR
+ * `(r.overall != null && r.overall > 0)`.
  */
-export function isRatedRestaurant(r: Pick<Restaurant, "food">): boolean {
-  return r.food !== null && r.food !== undefined;
+export function isRatedRestaurant(
+  r: Partial<Pick<Restaurant, RatingDimension | "overall">>,
+): boolean {
+  if (
+    r.food != null ||
+    r.drinks != null ||
+    r.dessert != null ||
+    r.ambiance != null ||
+    r.vegan_options != null ||
+    r.value != null ||
+    r.service != null
+  ) {
+    return true;
+  }
+  return r.overall != null && r.overall > 0;
 }
 
 /**
- * Partition a restaurant list into rated favorites (`food !== null`) and
- * unrated "Want to Go" bookmarks (`food === null`).
+ * Partition a restaurant list into rated favorites and unrated "Want to Go"
+ * bookmarks.
  *
  * @param restaurants - Full list of restaurant records.
  * @returns Object containing `rated` and `wantToGo` arrays preserving input order.
@@ -210,20 +317,21 @@ export function pickRandom<T>(items: T[], count: number, seed: number): T[] {
 export type SuggestPersonalOptions = {
   city?: string;
   category?: string;
+  placeType?: string;
   cuisine?: string;
+  vibeTag?: string;
+  soundLevel?: string;
   mode?: "rated" | "want_to_go";
   maxResults?: number;
 };
 
 /**
  * Filter and rank personal restaurants for the Suggestions / Decide flow.
- * Explicitly separates rated favorites (`r.food !== null`) from unrated
- * "Want to Go" bookmarks (`r.food === null`) so unrated 0.00 rows never leak
- * into rated picks.
+ * Explicitly separates rated favorites from unrated "Want to Go" bookmarks so
+ * unrated 0.00 rows never leak into rated picks.
  *
- * @param restaurants - Full list of restaurant records.
- * @param opts - Optional city, category, cuisine, mode ("rated" | "want_to_go"), and maxResults cap.
- * @returns Ranked matching restaurants sorted by `overall` descending (then name ascending).
+ * When a `placeType` (or `category`) lens is specified, rated results are
+ * ranked by that lens's dynamic score (falling back to `overall`, then name).
  */
 export function suggestPersonalRestaurants(
   restaurants: Restaurant[],
@@ -232,18 +340,36 @@ export function suggestPersonalRestaurants(
   const mode = opts.mode ?? "rated";
   const city = opts.city?.trim() ?? "";
   const category = opts.category?.trim() ?? "";
+  const placeType = opts.placeType?.trim() ?? "";
   const cuisine = opts.cuisine?.trim() ?? "";
+  const vibeTag = opts.vibeTag?.trim() ?? "";
+  const soundLevel = opts.soundLevel?.trim() ?? "";
+
+  const activeLens = normalizePlaceType(placeType || category);
 
   const filtered = restaurants.filter((r) => {
     if (mode === "rated" && !isRatedRestaurant(r)) return false;
     if (mode === "want_to_go" && isRatedRestaurant(r)) return false;
     if (city && r.city !== city) return false;
-    if (category && r.category !== category) return false;
+    if (placeType) {
+      const norm = normalizePlaceType(placeType);
+      if (!norm || !getPlaceTypes(r).includes(norm)) return false;
+    } else if (category) {
+      const norm = normalizePlaceType(category);
+      const matchesLegacy = r.category === category;
+      const matchesType = norm !== null && getPlaceTypes(r).includes(norm);
+      if (!matchesLegacy && !matchesType) return false;
+    }
     if (cuisine && !r.cuisines.includes(cuisine)) return false;
+    if (vibeTag && !(r.vibe_tags ?? []).includes(vibeTag)) return false;
+    if (soundLevel && r.sound_level !== soundLevel) return false;
     return true;
   });
 
   filtered.sort((a, b) => {
+    const scoreA = activeLens ? (computeLensScore(activeLens, a) ?? a.overall) : a.overall;
+    const scoreB = activeLens ? (computeLensScore(activeLens, b) ?? b.overall) : b.overall;
+    if (scoreB !== scoreA) return scoreB - scoreA;
     if (b.overall !== a.overall) return b.overall - a.overall;
     return a.name.localeCompare(b.name);
   });
@@ -275,5 +401,3 @@ export function bayesianScore(
   if (v + m <= 0) return 0;
   return (v / (v + m)) * rating + (m / (v + m)) * priorMean;
 }
-
-

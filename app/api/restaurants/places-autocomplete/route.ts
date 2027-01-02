@@ -1,8 +1,12 @@
 import { NextResponse } from "next/server";
 import { isAdmin } from "@/lib/auth";
 import { getSupabase } from "@/lib/supabase";
-import { matchCuisineFromGoogleType } from "@/lib/restaurants-query";
+import {
+  matchCuisineFromGoogleType,
+  suggestPlaceTypesFromGoogleType,
+} from "@/lib/restaurants-query";
 import { CUISINES } from "@/lib/utils";
+import type { PlaceType } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,6 +23,7 @@ export type AutocompletePlacePick = {
   googleType?: string;
   googleTypeRaw?: string;
   matchedCuisine: string | null;
+  suggestedPlaceTypes: PlaceType[];
 };
 
 type PlacesV1AutocompleteResult = {
@@ -149,6 +154,10 @@ export async function POST(req: Request) {
           googleTypeRaw,
           cuisineList,
         );
+        const suggestedPlaceTypes = suggestPlaceTypesFromGoogleType(
+          googleType,
+          googleTypeRaw,
+        );
 
         return {
           placeId: p.id,
@@ -160,6 +169,7 @@ export async function POST(req: Request) {
           googleType,
           googleTypeRaw,
           matchedCuisine,
+          suggestedPlaceTypes,
         };
       });
 
