@@ -113,22 +113,30 @@ export function buildRestaurantShareMetadata(
   restaurant: Pick<
     Restaurant,
     "name" | "city" | "category" | "cuisines" | "overall" | "food" | "value" | "service" | "ambiance" | "vegan_options" | "note" | "visit_count"
-  >,
+  > &
+    Partial<Pick<Restaurant, "place_types" | "drinks" | "dessert" | "sound_level" | "vibe_tags">>,
   opts?: { latestVisitComment?: string | null },
 ): RestaurantShareMetadata {
   const rated = isRatedRestaurant(restaurant);
   const scoreStr = rated ? `${fmt(restaurant.overall, 2)}/10` : "Want to Go";
   const title = `${restaurant.name} — ${scoreStr}`;
 
+  const typeLabel =
+    restaurant.place_types && restaurant.place_types.length > 1
+      ? restaurant.place_types.join(" / ")
+      : restaurant.category;
+
   const locationParts = [
     restaurant.city,
     restaurant.cuisines.length > 0 ? restaurant.cuisines.join(", ") : null,
-    restaurant.category,
+    typeLabel,
   ].filter(Boolean);
 
   const subParts: string[] = [];
   if (rated) {
     if (restaurant.food !== null) subParts.push(`Food ${fmt(restaurant.food)}`);
+    if (restaurant.drinks != null) subParts.push(`Drinks ${fmt(restaurant.drinks)}`);
+    if (restaurant.dessert != null) subParts.push(`Dessert ${fmt(restaurant.dessert)}`);
     if (restaurant.value !== null) subParts.push(`Value ${fmt(restaurant.value)}`);
     if (restaurant.service !== null) subParts.push(`Service ${fmt(restaurant.service)}`);
     if (restaurant.ambiance !== null) subParts.push(`Ambiance ${fmt(restaurant.ambiance)}`);
