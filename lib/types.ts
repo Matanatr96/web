@@ -1,15 +1,50 @@
+export const PLACE_TYPES = ["Restaurant", "Cafe", "Bar", "Dessert"] as const;
+export type PlaceType = (typeof PLACE_TYPES)[number];
+
+export const SOUND_LEVELS = ["Quiet", "Moderate", "Lively", "Loud"] as const;
+export type SoundLevel = (typeof SOUND_LEVELS)[number];
+
+export type VibeTag = {
+  id: number;
+  name: string;
+};
+
+export type RatingDimension =
+  | "food"
+  | "drinks"
+  | "dessert"
+  | "ambiance"
+  | "vegan_options"
+  | "value"
+  | "service";
+
+export type RatingScores = {
+  food?: number | null;
+  drinks?: number | null;
+  dessert?: number | null;
+  value?: number | null;
+  service?: number | null;
+  ambiance?: number | null;
+  vegan_options?: number | null;
+};
+
 export type Restaurant = {
   id: number;
   name: string;
   city: string;
   category: string;
+  place_types: PlaceType[];
   cuisines: string[];
   overall: number;
   food: number | null;
+  drinks: number | null;
+  dessert: number | null;
   value: number | null;
   service: number | null;
   ambiance: number | null;
   vegan_options: number | null;
+  sound_level: SoundLevel | null;
+  vibe_tags: string[];
   note: string | null;
   last_visited: string | null;
   address: string | null;
@@ -30,6 +65,8 @@ export type RestaurantVisit = {
   visited_on: string;          // ISO date (YYYY-MM-DD)
   comment: string | null;
   food: number | null;
+  drinks: number | null;
+  dessert: number | null;
   value: number | null;
   service: number | null;
   ambiance: number | null;

@@ -5,16 +5,21 @@ create table if not exists restaurants (
   id            bigserial primary key,
   name          text         not null,
   city          text         not null,
-  category      text         not null,        -- Food | Drink | Dessert
+  category      text         not null,        -- Restaurant | Cafe | Bar | Dessert (legacy primary type synced to place_types[1])
+  place_types   text[]       not null default '{Restaurant}',
   -- cuisine moved to restaurant_cuisines (many-to-many). Kept here as a
   -- nullable column on older databases until the migration block below
   -- backfills the join table and drops it.
   overall       numeric(4,2) not null,
   food          numeric(4,2),
+  drinks        numeric(4,2),
+  dessert       numeric(4,2),
   value         numeric(4,2),
   service       numeric(4,2),
   ambiance      numeric(4,2),
   vegan_options numeric(4,2),
+  sound_level   text check (sound_level is null or sound_level in ('Quiet', 'Moderate', 'Lively', 'Loud')),
+  vibe_tags     text[]       not null default '{}',
   note          text,
   address       text,
   lat           double precision,
@@ -38,9 +43,18 @@ alter table restaurants add column if not exists last_visited date;
 -- in the Supabase dashboard (Storage → New bucket → name: restaurant-photos, public: true).
 alter table restaurants add column if not exists photos text[];
 
-create index if not exists restaurants_city_idx     on restaurants (city);
-create index if not exists restaurants_category_idx on restaurants (category);
-create index if not exists restaurants_overall_idx  on restaurants (overall desc);
+-- Multi-type place ratings & atmosphere metadata.
+alter table restaurants add column if not exists place_types text[] not null default '{Restaurant}';
+alter table restaurants add column if not exists drinks      numeric(4,2);
+alter table restaurants add column if not exists dessert     numeric(4,2);
+alter table restaurants add column if not exists sound_level text;
+alter table restaurants add column if not exists vibe_tags   text[] not null default '{}';
+
+create index if not exists restaurants_city_idx        on restaurants (city);
+create index if not exists restaurants_category_idx    on restaurants (category);
+create index if not exists restaurants_overall_idx     on restaurants (overall desc);
+create index if not exists restaurants_place_types_idx on restaurants using gin (place_types);
+create index if not exists restaurants_vibe_tags_idx   on restaurants using gin (vibe_tags);
 
 -- Many-to-many: a restaurant can serve multiple cuisines. cuisine_name is
 -- stored as text (not a FK) so admin renames in the cuisines table don't
@@ -117,10 +131,31 @@ create policy "Public can read cuisines"
 insert into cuisines (name) values
   ('American'), ('Arabic'), ('Asian'), ('Bagel'), ('Bakery'),
   ('Bangladeshi'), ('Bowl'), ('Breakfast'), ('Brunch'), ('Burger'),
-  ('Burmese'), ('Cafe'), ('Chinese'), ('Donut'), ('Fast Food'), ('Ice Cream'),
+  ('Burmese'), ('Chinese'), ('Donut'), ('Fast Food'), ('Ice Cream'),
   ('Indian'), ('Indian Street'), ('Israeli'), ('Italian'), ('Japanese'),
   ('Korean'), ('Latin'), ('Malaysian'), ('Mediterranean'), ('Mexican'),
-  ('Nepalese'), ('Pho'), ('Pizza'), ('Ramen'), ('Sandwich'), ('Sushi'),
-  ('Szechuan'), ('Taco'), ('Taiwanese'), ('Thai'), ('Tulum'),
-  ('Venezuelan'), ('Vietnamese'), ('Wings')
+  ('Nepalese'), ('Pastries'), ('Pho'), ('Pizza'), ('Ramen'),
+  ('Sandwich'), ('Sushi'), ('Szechuan'), ('Taco'), ('Taiwanese'),
+  ('Thai'), ('Tulum'), ('Venezuelan'), ('Vietnamese'), ('Wings')
+on conflict (name) do nothing;
+
+-- Vibe tag options managed by admins.
+create table if not exists vibe_tags (
+  id   bigserial primary key,
+  name text not null unique
+);
+
+alter table vibe_tags enable row level security;
+
+drop policy if exists "Public can read vibe_tags" on vibe_tags;
+create policy "Public can read vibe_tags"
+  on vibe_tags for select
+  using (true);
+
+insert into vibe_tags (name) values
+  ('Study / Work'),
+  ('Cozy'),
+  ('Date Night'),
+  ('Good Seating'),
+  ('Group Hang')
 on conflict (name) do nothing;

@@ -5,8 +5,16 @@ import { redirect } from "next/navigation";
 import sharp from "sharp";
 import { isAdmin, logIn, logOut } from "@/lib/auth";
 import { getServiceClient } from "@/lib/supabase";
-import type { RestaurantInput } from "@/lib/types";
-import { computeOverall } from "@/lib/utils";
+import type { PlaceType, RestaurantInput, SoundLevel } from "@/lib/types";
+import {
+  computeOverallForPlaceTypes,
+  getPlaceTypes,
+  normalizePlaceType,
+  normalizePlaceTypes,
+  normalizeSoundLevel,
+  requiresCuisine,
+} from "@/lib/utils";
+import { isRatedRestaurant } from "@/lib/restaurants-query";
 import { weightedMeanRatings } from "@/lib/restaurant-visits";
 
 /** Parse a FormData value as a decimal number, or null if empty. */
@@ -36,6 +44,70 @@ function optionalStr(fd: FormData, key: string): string | null {
   return s || null;
 }
 
+/**
+ * Parse a list of strings from FormData supporting repeated fields (singular
+ * or plural key) as well as a JSON-encoded string array.
+ */
+function parseStringList(fd: FormData, singularKey: string, pluralKey: string): string[] {
+  const rawValues = [...fd.getAll(singularKey), ...fd.getAll(pluralKey)];
+  const out: string[] = [];
+  const seen = new Set<string>();
+
+  const push = (val: string) => {
+    const trimmed = val.trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  };
+
+  for (const v of rawValues) {
+    const s = String(v).trim();
+    if (!s) continue;
+    if (s.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(s);
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (typeof item === "string") push(item);
+          }
+          continue;
+        }
+      } catch {
+        // Fall through to treating as a plain string
+      }
+    }
+    push(s);
+  }
+  return out;
+}
+
+function parsePlaceTypes(fd: FormData): PlaceType[] {
+  const rawList = parseStringList(fd, "place_type", "place_types");
+  const normalized = normalizePlaceTypes(rawList);
+  if (normalized.length > 0) return normalized;
+
+  const legacyCategory = optionalStr(fd, "category");
+  if (!legacyCategory) {
+    throw new Error("Pick at least one place type.");
+  }
+  const norm = normalizePlaceType(legacyCategory);
+  if (!norm) {
+    throw new Error(`Unsupported category/place type: ${legacyCategory}`);
+  }
+  return [norm];
+}
+
+function parseSoundLevel(fd: FormData): SoundLevel | null {
+  const raw = optionalStr(fd, "sound_level");
+  if (!raw) return null;
+  const normalized = normalizeSoundLevel(raw);
+  if (!normalized) {
+    throw new Error(`Invalid sound_level: ${raw}`);
+  }
+  return normalized;
+}
+
 async function assertAdmin() {
   if (!(await isAdmin())) {
     throw new Error("Not authorized.");
@@ -48,9 +120,13 @@ type BuiltInput = {
 };
 
 function buildInput(fd: FormData): BuiltInput {
-  const category = requiredStr(fd, "category");
+  const place_types = parsePlaceTypes(fd);
+  const category = place_types[0];
+
   const unratedFlag = optionalStr(fd, "unrated") === "true";
   const rawFood = num(fd, "food");
+  const rawDrinks = num(fd, "drinks");
+  const rawDessert = num(fd, "dessert");
   const rawValue = num(fd, "value");
   const rawService = num(fd, "service");
   const rawAmbiance = num(fd, "ambiance");
@@ -58,6 +134,8 @@ function buildInput(fd: FormData): BuiltInput {
 
   const allSubRatingsEmpty =
     rawFood === null &&
+    rawDrinks === null &&
+    rawDessert === null &&
     rawValue === null &&
     rawService === null &&
     rawAmbiance === null &&
@@ -66,6 +144,8 @@ function buildInput(fd: FormData): BuiltInput {
   const isUnrated = unratedFlag || allSubRatingsEmpty;
 
   const food = isUnrated ? null : rawFood;
+  const drinks = isUnrated ? null : rawDrinks;
+  const dessert = isUnrated ? null : rawDessert;
   const value = isUnrated ? null : rawValue;
   const service = isUnrated ? null : rawService;
   const ambiance = isUnrated ? null : rawAmbiance;
@@ -75,12 +155,22 @@ function buildInput(fd: FormData): BuiltInput {
   if (isUnrated) {
     overall = 0;
   } else {
-    // Use the form value first (from the hidden field), fall back to server-side compute
+    // Use the form value first if supplied, fall back to server-side 4-mode lens compute.
     overall = num(fd, "overall");
     if (overall === null) {
-      overall = computeOverall(category, { food, value, service, ambiance, vegan_options });
+      overall = computeOverallForPlaceTypes(place_types, {
+        food,
+        drinks,
+        dessert,
+        value,
+        service,
+        ambiance,
+        vegan_options,
+      });
     }
-    if (overall === null) throw new Error("Overall could not be computed — fill in all sub-ratings.");
+    if (overall === null) {
+      throw new Error("Overall could not be computed — fill in at least one rating.");
+    }
   }
 
   // Cuisines come from multiple checkbox inputs all named "cuisine".
@@ -91,19 +181,29 @@ function buildInput(fd: FormData): BuiltInput {
         .filter((s) => s.length > 0),
     ),
   );
-  if (cuisines.length === 0) throw new Error("Pick at least one cuisine.");
+  if (requiresCuisine(place_types) && cuisines.length === 0) {
+    throw new Error("Pick at least one cuisine.");
+  }
+
+  const sound_level = parseSoundLevel(fd);
+  const vibe_tags = parseStringList(fd, "vibe_tag", "vibe_tags");
 
   return {
     row: {
       name: requiredStr(fd, "name"),
       city: requiredStr(fd, "city"),
       category,
+      place_types,
       overall,
       food,
+      drinks,
+      dessert,
       value,
       service,
       ambiance,
       vegan_options,
+      sound_level,
+      vibe_tags,
       note: optionalStr(fd, "note"),
       last_visited: isUnrated
         ? null
@@ -218,13 +318,15 @@ export async function createRestaurant(fd: FormData): Promise<{ id: number; plac
 
   await replaceCuisines(data.id, cuisines);
 
-  if (row.food !== null) {
+  if (isRatedRestaurant(row)) {
     const visitedOn = row.last_visited ?? new Date().toISOString().slice(0, 10);
     const { error: visitErr } = await supabase.from("restaurant_visits").insert({
       restaurant_id: data.id,
       visited_on: visitedOn,
       comment: row.note,
       food: row.food,
+      drinks: row.drinks,
+      dessert: row.dessert,
       value: row.value,
       service: row.service,
       ambiance: row.ambiance,
@@ -270,7 +372,7 @@ export async function updateRestaurant(id: number, fd: FormData): Promise<{ id: 
 
   // If an unrated bookmark is being rated for the first time and has no visits yet,
   // record the initial visit row so visit_count becomes 1.
-  if (row.food !== null) {
+  if (isRatedRestaurant(row)) {
     const { count } = await supabase
       .from("restaurant_visits")
       .select("id", { count: "exact", head: true })
@@ -282,6 +384,8 @@ export async function updateRestaurant(id: number, fd: FormData): Promise<{ id: 
         visited_on: visitedOn,
         comment: row.note,
         food: row.food,
+        drinks: row.drinks,
+        dessert: row.dessert,
         value: row.value,
         service: row.service,
         ambiance: row.ambiance,
@@ -355,9 +459,86 @@ export async function deleteCuisine(id: number, _fd?: FormData) {
 }
 
 /**
+ * Create a new reusable vibe tag in the `vibe_tags` catalog table.
+ */
+export async function addVibeTag(_state: unknown, fd: FormData) {
+  await assertAdmin();
+  const name = requiredStr(fd, "name");
+  const supabase = getServiceClient();
+  const { error } = await supabase.from("vibe_tags").insert({ name });
+  if (error) {
+    if (error.code === "23505") return { error: `"${name}" already exists.` };
+    throw new Error(`Insert failed: ${error.message}`);
+  }
+  revalidatePath("/");
+  revalidatePath("/restaurants");
+  revalidatePath("/restaurants/table");
+  revalidatePath("/restaurants/suggestions");
+  revalidatePath("/map");
+  revalidatePath("/admin");
+  return { error: null };
+}
+
+/**
+ * Delete a vibe tag by catalog `id` or `name` from `vibe_tags` AND strip it
+ * from every restaurant's `vibe_tags` array.
+ */
+export async function deleteVibeTag(nameOrId: string | number, _fd?: FormData) {
+  await assertAdmin();
+  const supabase = getServiceClient();
+
+  let tagName: string;
+  if (typeof nameOrId === "number") {
+    const { data, error: fetchErr } = await supabase
+      .from("vibe_tags")
+      .select("name")
+      .eq("id", nameOrId)
+      .maybeSingle();
+    if (fetchErr) throw new Error(`Vibe tag lookup failed: ${fetchErr.message}`);
+    tagName = data?.name ?? "";
+    const { error: delErr } = await supabase.from("vibe_tags").delete().eq("id", nameOrId);
+    if (delErr) throw new Error(`Delete failed: ${delErr.message}`);
+  } else {
+    tagName = nameOrId.trim();
+    if (!tagName) throw new Error("Vibe tag name is required.");
+    const { error: delErr } = await supabase.from("vibe_tags").delete().eq("name", tagName);
+    if (delErr) throw new Error(`Delete failed: ${delErr.message}`);
+  }
+
+  if (tagName) {
+    const { data: affected, error: listErr } = await supabase
+      .from("restaurants")
+      .select("id, vibe_tags")
+      .contains("vibe_tags", [tagName]);
+    if (listErr) {
+      throw new Error(`Failed to find restaurants with vibe tag "${tagName}": ${listErr.message}`);
+    }
+    for (const row of affected ?? []) {
+      const nextTags = (Array.isArray(row.vibe_tags) ? row.vibe_tags : []).filter(
+        (t: string) => t !== tagName,
+      );
+      const { error: updErr } = await supabase
+        .from("restaurants")
+        .update({ vibe_tags: nextTags })
+        .eq("id", row.id);
+      if (updErr) {
+        throw new Error(`Failed to strip vibe tag from restaurant #${row.id}: ${updErr.message}`);
+      }
+    }
+  }
+
+  revalidatePath("/");
+  revalidatePath("/restaurants");
+  revalidatePath("/restaurants/table");
+  revalidatePath("/restaurants/suggestions");
+  revalidatePath("/map");
+  revalidatePath("/admin");
+}
+
+/**
  * Recompute the recency-weighted ratings for a restaurant from its visit log
- * and write the result back to the restaurants row. Also refreshes the
- * cached visit_count and last_visited. Called after any visit mutation.
+ * across all 7 dimensions and write the result back to the restaurants row.
+ * Also refreshes the cached visit_count and last_visited.
  *
  * @param restaurantId - Target restaurant primary key.
  */
@@ -365,14 +546,16 @@ export async function recomputeRestaurantFromVisits(restaurantId: number): Promi
   const supabase = getServiceClient();
   const { data: rest, error: restErr } = await supabase
     .from("restaurants")
-    .select("category")
+    .select("category, place_types")
     .eq("id", restaurantId)
     .single();
   if (restErr || !rest) throw new Error(`Restaurant not found: ${restErr?.message}`);
 
+  const placeTypes = getPlaceTypes(rest);
+
   const { data: visits, error: visitsErr } = await supabase
     .from("restaurant_visits")
-    .select("visited_on, food, value, service, ambiance, vegan_options")
+    .select("visited_on, food, drinks, dessert, value, service, ambiance, vegan_options")
     .eq("restaurant_id", restaurantId);
   if (visitsErr) throw new Error(`Visit fetch failed: ${visitsErr.message}`);
 
@@ -382,7 +565,7 @@ export async function recomputeRestaurantFromVisits(restaurantId: number): Promi
   let update: Record<string, unknown> = { visit_count };
 
   if (visit_count > 0) {
-    const agg = weightedMeanRatings(list, rest.category);
+    const agg = weightedMeanRatings(list, placeTypes);
     // Find most recent visited_on for the last_visited cache.
     const latest = list
       .map((v) => v.visited_on)
@@ -392,13 +575,14 @@ export async function recomputeRestaurantFromVisits(restaurantId: number): Promi
     update = {
       ...update,
       food: agg.food,
+      drinks: agg.drinks,
+      dessert: agg.dessert,
       value: agg.value,
       service: agg.service,
       ambiance: agg.ambiance,
       vegan_options: agg.vegan_options,
       // The schema requires overall to be non-null. Fall back to the existing
-      // value if we somehow can't compute one (e.g., partial ratings + unknown
-      // category) — but in practice the weighted mean produces something.
+      // value if we somehow can't compute one (e.g., all-null ratings).
       ...(agg.overall !== null ? { overall: agg.overall } : {}),
       last_visited: latest,
     };
@@ -419,27 +603,37 @@ export async function logVisit(restaurantId: number, fd: FormData) {
     optionalStr(fd, "visited_on") ?? new Date().toISOString().slice(0, 10);
   const comment = optionalStr(fd, "comment");
   const food = num(fd, "food");
+  const drinks = num(fd, "drinks");
+  const dessert = num(fd, "dessert");
   const value = num(fd, "value");
   const service = num(fd, "service");
   const ambiance = num(fd, "ambiance");
   const vegan_options = num(fd, "vegan_options");
 
-  // Look up the category so the per-visit overall is computed consistently
-  // with how the cached restaurant overall is computed.
   const { data: rest, error: restErr } = await supabase
     .from("restaurants")
-    .select("category")
+    .select("category, place_types")
     .eq("id", restaurantId)
     .single();
   if (restErr || !rest) throw new Error(`Restaurant not found: ${restErr?.message}`);
 
-  const overall = computeOverall(rest.category, { food, value, service, ambiance, vegan_options });
+  const overall = computeOverallForPlaceTypes(getPlaceTypes(rest), {
+    food,
+    drinks,
+    dessert,
+    value,
+    service,
+    ambiance,
+    vegan_options,
+  });
 
   const { error } = await supabase.from("restaurant_visits").insert({
     restaurant_id: restaurantId,
     visited_on,
     comment,
     food,
+    drinks,
+    dessert,
     value,
     service,
     ambiance,
@@ -453,6 +647,7 @@ export async function logVisit(restaurantId: number, fd: FormData) {
   revalidatePath("/");
   revalidatePath("/restaurants");
   revalidatePath("/restaurants/table");
+  revalidatePath("/restaurants/suggestions");
   revalidatePath("/map");
   revalidatePath(`/restaurant/${restaurantId}`);
 }
@@ -465,6 +660,8 @@ export async function updateVisit(visitId: number, restaurantId: number, fd: For
   const hasComment = fd.has("comment");
   const comment = hasComment ? optionalStr(fd, "comment") : undefined;
   const food = num(fd, "food");
+  const drinks = num(fd, "drinks");
+  const dessert = num(fd, "dessert");
   const value = num(fd, "value");
   const service = num(fd, "service");
   const ambiance = num(fd, "ambiance");
@@ -472,15 +669,25 @@ export async function updateVisit(visitId: number, restaurantId: number, fd: For
 
   const { data: rest, error: restErr } = await supabase
     .from("restaurants")
-    .select("category")
+    .select("category, place_types")
     .eq("id", restaurantId)
     .single();
   if (restErr || !rest) throw new Error(`Restaurant not found: ${restErr?.message}`);
 
-  const overall = computeOverall(rest.category, { food, value, service, ambiance, vegan_options });
+  const overall = computeOverallForPlaceTypes(getPlaceTypes(rest), {
+    food,
+    drinks,
+    dessert,
+    value,
+    service,
+    ambiance,
+    vegan_options,
+  });
 
   const updatePayload: Record<string, unknown> = {
     food,
+    drinks,
+    dessert,
     value,
     service,
     ambiance,
@@ -513,22 +720,41 @@ export async function recalibrateRestaurantRatings(restaurantId: number, fd: For
   const supabase = getServiceClient();
 
   const food = num(fd, "food");
+  const drinks = num(fd, "drinks");
+  const dessert = num(fd, "dessert");
   const value = num(fd, "value");
   const service = num(fd, "service");
   const ambiance = num(fd, "ambiance");
   const vegan_options = num(fd, "vegan_options");
 
+  const hasSoundLevel = fd.has("sound_level");
+  const sound_level = hasSoundLevel ? parseSoundLevel(fd) : undefined;
+  const hasVibeTags = fd.has("vibe_tag") || fd.has("vibe_tags");
+  const vibe_tags = hasVibeTags ? parseStringList(fd, "vibe_tag", "vibe_tags") : undefined;
+
   const { data: rest, error: restErr } = await supabase
     .from("restaurants")
-    .select("category")
+    .select("category, place_types")
     .eq("id", restaurantId)
     .single();
   if (restErr || !rest) throw new Error(`Restaurant not found: ${restErr?.message}`);
 
-  const overall = computeOverall(rest.category, { food, value, service, ambiance, vegan_options });
+  const overall = computeOverallForPlaceTypes(getPlaceTypes(rest), {
+    food,
+    drinks,
+    dessert,
+    value,
+    service,
+    ambiance,
+    vegan_options,
+  });
   if (overall === null) {
-    throw new Error("All 5 ratings are required to recalibrate.");
+    throw new Error("At least one rating is required to recalibrate.");
   }
+
+  const atmosphereUpdate: Record<string, unknown> = {};
+  if (hasSoundLevel) atmosphereUpdate.sound_level = sound_level;
+  if (hasVibeTags) atmosphereUpdate.vibe_tags = vibe_tags;
 
   const { count, error: countErr } = await supabase
     .from("restaurant_visits")
@@ -539,14 +765,31 @@ export async function recalibrateRestaurantRatings(restaurantId: number, fd: For
   if ((count ?? 0) > 0) {
     const { error: visitsErr } = await supabase
       .from("restaurant_visits")
-      .update({ food, value, service, ambiance, vegan_options, overall })
+      .update({ food, drinks, dessert, value, service, ambiance, vegan_options, overall })
       .eq("restaurant_id", restaurantId);
     if (visitsErr) throw new Error(`Visit recalibration failed: ${visitsErr.message}`);
     await recomputeRestaurantFromVisits(restaurantId);
+    if (Object.keys(atmosphereUpdate).length > 0) {
+      const { error: atmErr } = await supabase
+        .from("restaurants")
+        .update(atmosphereUpdate)
+        .eq("id", restaurantId);
+      if (atmErr) throw new Error(`Atmosphere update failed: ${atmErr.message}`);
+    }
   } else {
     const { error: restUpdErr } = await supabase
       .from("restaurants")
-      .update({ food, value, service, ambiance, vegan_options, overall })
+      .update({
+        food,
+        drinks,
+        dessert,
+        value,
+        service,
+        ambiance,
+        vegan_options,
+        overall,
+        ...atmosphereUpdate,
+      })
       .eq("id", restaurantId);
     if (restUpdErr) throw new Error(`Restaurant rating update failed: ${restUpdErr.message}`);
   }

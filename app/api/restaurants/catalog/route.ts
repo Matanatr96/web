@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getSupabase } from "@/lib/supabase";
 import { RESTAURANT_SELECT, mapRestaurantRow } from "@/lib/restaurants-query";
+import { DEFAULT_VIBE_TAGS } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
 
@@ -43,7 +44,7 @@ export async function GET(req: Request) {
       supabase
         .from("restaurant_visits")
         .select(
-          "id, restaurant_id, visited_on, comment, food, value, service, ambiance, vegan_options, overall, created_at",
+          "id, restaurant_id, visited_on, comment, food, drinks, dessert, value, service, ambiance, vegan_options, overall, created_at",
         )
         .eq("restaurant_id", restaurantId)
         .order("visited_on", { ascending: false })
@@ -126,12 +127,13 @@ export async function GET(req: Request) {
     });
   }
 
-  const [restaurantsRes, cuisinesRes, dinersRes, receiptsRes] = await Promise.all([
+  const [restaurantsRes, cuisinesRes, vibeTagsRes, dinersRes, receiptsRes] = await Promise.all([
     supabase
       .from("restaurants")
       .select(RESTAURANT_SELECT)
       .order("overall", { ascending: false }),
     supabase.from("cuisines").select("id, name").order("name"),
+    supabase.from("vibe_tags").select("id, name").order("name"),
     supabase
       .from("diners")
       .select("id, name, is_self, last_used_at")
@@ -158,9 +160,15 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: receiptsRes.error.message }, { status: 500 });
   }
 
+  // Gracefully fall back to the default vibe tags if the table hasn't been migrated yet.
+  const vibeTags = vibeTagsRes.error
+    ? DEFAULT_VIBE_TAGS.map((name, i) => ({ id: i + 1, name }))
+    : (vibeTagsRes.data ?? []);
+
   return NextResponse.json({
     restaurants: (restaurantsRes.data ?? []).map(mapRestaurantRow),
     cuisines: cuisinesRes.data ?? [],
+    vibeTags,
     diners: dinersRes.data ?? [],
     recentReceipts: receiptsRes.data ?? [],
   });
