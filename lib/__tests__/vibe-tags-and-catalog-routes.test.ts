@@ -283,6 +283,102 @@ describe("GET /api/restaurants/catalog", () => {
       vibe_tags: ["Study / Work", "Good Seating"],
     });
   });
+
+  it("selects * for visits on ?restaurantId= and normalizes missing pre-migration drinks/dessert to null", async () => {
+    let visitsSelectArg = "";
+    supabaseFromMock.mockImplementation((table: string) => {
+      if (table === "restaurants") {
+        return {
+          select: () => ({
+            eq: () => ({
+              single: async () => ({
+                data: {
+                  id: 7,
+                  name: "Legacy Bistro",
+                  city: "San Francisco",
+                  category: "Food",
+                  overall: 8.5,
+                  food: 8.5,
+                  value: 8.0,
+                  service: 8.5,
+                  ambiance: 8.0,
+                  vegan_options: 7.5,
+                  note: null,
+                  last_visited: "2026-05-01",
+                  address: null,
+                  lat: null,
+                  lng: null,
+                  place_id: null,
+                  photos: null,
+                  visit_count: 1,
+                  created_at: "2026-05-01T00:00:00Z",
+                  updated_at: "2026-05-01T00:00:00Z",
+                  restaurant_cuisines: [{ cuisine_name: "Italian" }],
+                },
+                error: null,
+              }),
+            }),
+          }),
+        };
+      }
+      if (table === "restaurant_visits") {
+        return {
+          select: (cols: string) => {
+            visitsSelectArg = cols;
+            return {
+              eq: () => ({
+                order: () => ({
+                  order: async () => ({
+                    data: [
+                      {
+                        id: 101,
+                        restaurant_id: 7,
+                        visited_on: "2026-05-01",
+                        comment: "Great pasta",
+                        food: 8.5,
+                        value: 8.0,
+                        service: 8.5,
+                        ambiance: 8.0,
+                        vegan_options: 7.5,
+                        overall: 8.43,
+                        created_at: "2026-05-01T00:00:00Z",
+                      },
+                    ],
+                    error: null,
+                  }),
+                }),
+              }),
+            };
+          },
+        };
+      }
+      if (table === "receipts") {
+        return {
+          select: () => ({
+            eq: () => ({
+              order: () => ({
+                order: async () => ({ data: [], error: null }),
+              }),
+            }),
+          }),
+        };
+      }
+      throw new Error(`Unexpected table ${table}`);
+    });
+
+    const res = await getCatalog(
+      new Request("http://localhost/api/restaurants/catalog?restaurantId=7"),
+    );
+    expect(res.status).toBe(200);
+    expect(visitsSelectArg).toBe("*");
+    const json = await res.json();
+    expect(json.visits[0]).toMatchObject({
+      id: 101,
+      food: 8.5,
+      drinks: null,
+      dessert: null,
+    });
+  });
 });
 
 describe("POST /api/restaurants/places-autocomplete", () => {
