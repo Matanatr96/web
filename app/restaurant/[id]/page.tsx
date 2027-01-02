@@ -103,9 +103,7 @@ export default async function RestaurantDetail({ params }: Props) {
       .single(),
     supabase
       .from("restaurant_visits")
-      .select(
-        "id, restaurant_id, visited_on, comment, food, drinks, dessert, value, service, ambiance, vegan_options, overall, created_at",
-      )
+      .select("*")
       .eq("restaurant_id", numericId)
       .order("visited_on", { ascending: false })
       .order("created_at", { ascending: false }),
@@ -335,14 +333,14 @@ export default async function RestaurantDetail({ params }: Props) {
           <ul className="divide-y divide-stone-100 dark:divide-stone-800">
             {visits.map((v) => {
               const visitChips: { label: string; value: number }[] = [];
-              if (v.food !== null) visitChips.push({ label: "Food", value: v.food });
-              if (v.drinks !== null) visitChips.push({ label: "Drinks", value: v.drinks });
-              if (v.dessert !== null) visitChips.push({ label: "Dessert", value: v.dessert });
-              if (v.ambiance !== null) visitChips.push({ label: "Vibe", value: v.ambiance });
-              if (v.vegan_options !== null)
+              if (v.food != null) visitChips.push({ label: "Food", value: v.food });
+              if (v.drinks != null) visitChips.push({ label: "Drinks", value: v.drinks });
+              if (v.dessert != null) visitChips.push({ label: "Dessert", value: v.dessert });
+              if (v.ambiance != null) visitChips.push({ label: "Vibe", value: v.ambiance });
+              if (v.vegan_options != null)
                 visitChips.push({ label: "Vegan", value: v.vegan_options });
-              if (v.value !== null) visitChips.push({ label: "Value", value: v.value });
-              if (v.service !== null) visitChips.push({ label: "Service", value: v.service });
+              if (v.value != null) visitChips.push({ label: "Value", value: v.value });
+              if (v.service != null) visitChips.push({ label: "Service", value: v.service });
 
               return (
                 <li key={v.id} className="py-3">
@@ -354,7 +352,7 @@ export default async function RestaurantDetail({ params }: Props) {
                         year: "numeric",
                       })}
                     </span>
-                    {v.overall !== null && (
+                    {v.overall != null && (
                       <span
                         className={`tabular-nums font-medium ${ratingColorClass(v.overall)}`}
                       >
