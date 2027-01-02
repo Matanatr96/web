@@ -1,5 +1,5 @@
 -- Multi-type place ratings, 4-mode scoring lenses, and atmosphere metadata.
--- Idempotent: safe to run multiple times on existing databases.
+-- Idempotent: safe to run multiple times without corrupting future hybrid rows.
 
 -- 1. Extend restaurants with multi-select place_types, consumable ratings, and atmosphere metadata.
 alter table restaurants add column if not exists place_types text[] not null default '{Restaurant}';
@@ -51,10 +51,90 @@ on conflict (name) do nothing;
 insert into cuisines (name) values ('Pastries')
 on conflict (name) do nothing;
 
--- 5. Backfill place_types (and sync legacy category) from category + 'Cafe' cuisine.
---    Runs before stripping 'Cafe' from restaurant_cuisines so Cafe spots are preserved.
+-- 5. Copy food -> dessert for unmigrated legacy Dessert rows, and food -> drinks
+--    for unmigrated legacy Drink / pure-Cafe rows on both restaurants and visits.
+--    Runs BEFORE Step 6 rewrites legacy category/place_types and BEFORE Step 7
+--    strips the legacy 'Cafe' cuisine, so re-running this migration later will
+--    never copy food into intentionally skipped drinks/dessert on new hybrid rows.
 
--- 5a. Rows tagged with the legacy 'Cafe' cuisine.
+-- 5a. Legacy unmigrated Dessert rows (still carrying default place_types = '{Restaurant}').
+update restaurants r
+set dessert = r.food
+where r.category = 'Dessert'
+  and r.place_types = array['Restaurant']::text[]
+  and r.dessert is null
+  and r.food is not null;
+
+update restaurant_visits v
+set dessert = v.food
+from restaurants r
+where v.restaurant_id = r.id
+  and r.category = 'Dessert'
+  and r.place_types = array['Restaurant']::text[]
+  and v.dessert is null
+  and v.food is not null;
+
+-- 5b. Legacy unmigrated Drink rows (category = 'Drink') and pure-Cafe rows
+--     (legacy 'Cafe' cuisine with no non-Cafe cuisines, or unmigrated category = 'Cafe').
+update restaurants r
+set drinks = r.food
+where (
+    r.category = 'Drink'
+    or (
+      r.category in ('Food', 'Cafe')
+      and exists (
+        select 1 from restaurant_cuisines rc
+        where rc.restaurant_id = r.id and rc.cuisine_name = 'Cafe'
+      )
+      and not exists (
+        select 1 from restaurant_cuisines rc2
+        where rc2.restaurant_id = r.id and rc2.cuisine_name <> 'Cafe'
+      )
+    )
+    or (
+      r.category = 'Cafe'
+      and r.place_types = array['Restaurant']::text[]
+      and not exists (
+        select 1 from restaurant_cuisines rc3
+        where rc3.restaurant_id = r.id and rc3.cuisine_name <> 'Cafe'
+      )
+    )
+  )
+  and r.drinks is null
+  and r.food is not null;
+
+update restaurant_visits v
+set drinks = v.food
+from restaurants r
+where v.restaurant_id = r.id
+  and (
+    r.category = 'Drink'
+    or (
+      r.category in ('Food', 'Cafe')
+      and exists (
+        select 1 from restaurant_cuisines rc
+        where rc.restaurant_id = r.id and rc.cuisine_name = 'Cafe'
+      )
+      and not exists (
+        select 1 from restaurant_cuisines rc2
+        where rc2.restaurant_id = r.id and rc2.cuisine_name <> 'Cafe'
+      )
+    )
+    or (
+      r.category = 'Cafe'
+      and r.place_types = array['Restaurant']::text[]
+      and not exists (
+        select 1 from restaurant_cuisines rc3
+        where rc3.restaurant_id = r.id and rc3.cuisine_name <> 'Cafe'
+      )
+    )
+  )
+  and v.drinks is null
+  and v.food is not null;
+
+-- 6. Backfill place_types (and sync legacy category) from category + 'Cafe' cuisine.
+
+-- 6a. Rows tagged with the legacy 'Cafe' cuisine.
 update restaurants r
 set
   place_types = case
@@ -72,7 +152,7 @@ where exists (
   where rc.restaurant_id = r.id and rc.cuisine_name = 'Cafe'
 );
 
--- 5b. Remaining legacy category rows without 'Cafe' cuisine.
+-- 6b. Remaining legacy category rows without 'Cafe' cuisine.
 update restaurants
 set place_types = array['Restaurant']::text[],
     category    = 'Restaurant'
@@ -92,36 +172,6 @@ update restaurants
 set place_types = array['Cafe']::text[]
 where category = 'Cafe'
   and place_types = array['Restaurant']::text[];
-
--- 6. Copy food -> dessert for existing Dessert rows, and food -> drinks for
---    existing Drink (now Bar) / pure-Cafe rows on both restaurants and visits.
-update restaurants
-set dessert = food
-where 'Dessert' = any(place_types)
-  and dessert is null
-  and food is not null;
-
-update restaurants
-set drinks = food
-where ('Bar' = any(place_types) or place_types = array['Cafe']::text[])
-  and drinks is null
-  and food is not null;
-
-update restaurant_visits v
-set dessert = v.food
-from restaurants r
-where v.restaurant_id = r.id
-  and 'Dessert' = any(r.place_types)
-  and v.dessert is null
-  and v.food is not null;
-
-update restaurant_visits v
-set drinks = v.food
-from restaurants r
-where v.restaurant_id = r.id
-  and ('Bar' = any(r.place_types) or r.place_types = array['Cafe']::text[])
-  and v.drinks is null
-  and v.food is not null;
 
 -- 7. Strip 'Cafe' from cuisines now that Cafe is a first-class Place Type.
 delete from restaurant_cuisines where cuisine_name = 'Cafe';

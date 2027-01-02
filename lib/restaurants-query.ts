@@ -102,6 +102,7 @@ export function suggestPlaceTypesFromGoogleType(
  */
 export const GOOGLE_TYPE_CUISINE_ALIASES: Record<string, string> = {
   "bakery": "Pastries",
+  "pastry shop": "Pastries",
   "greek restaurant": "Mediterranean",
   "pakistani restaurant": "Indian",
 };

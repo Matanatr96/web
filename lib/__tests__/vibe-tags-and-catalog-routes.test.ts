@@ -474,8 +474,9 @@ describe("POST /api/admin/restaurants", () => {
     expect(json.error).toContain("Pick at least one cuisine");
   });
 
-  it("supports legacy category payload and 7-dimension log_visit + recalibrate_ratings", async () => {
+  it("supports 7-dimension log_visit, update_visit, and recalibrate_ratings with sound_level and vibe_tags", async () => {
     const visitInserts: Record<string, unknown>[] = [];
+    const visitUpdates: Record<string, unknown>[] = [];
     const restaurantUpdates: Record<string, unknown>[] = [];
 
     serviceFromMock.mockImplementation((table: string) => {
@@ -521,9 +522,15 @@ describe("POST /api/admin/restaurants", () => {
                     error: null,
                   },
           }),
-          update: () => ({
-            eq: async () => ({ error: null }),
-          }),
+          update: (payload: Record<string, unknown>) => {
+            visitUpdates.push(payload);
+            return {
+              eq: () => ({
+                eq: async () => ({ error: null }),
+                then: (resolve: (v: { error: null }) => void) => resolve({ error: null }),
+              }),
+            };
+          },
         };
       }
       throw new Error(`Unexpected table ${table}`);
@@ -539,6 +546,8 @@ describe("POST /api/admin/restaurants", () => {
           drinks: 9.0,
           ambiance: 8.5,
           service: 8.5,
+          sound_level: "Moderate",
+          vibe_tags: ["Cozy", "Good Seating"],
         }),
       }),
     );
@@ -550,6 +559,36 @@ describe("POST /api/admin/restaurants", () => {
       dessert: null,
       ambiance: 8.5,
       service: 8.5,
+    });
+    expect(restaurantUpdates).toContainEqual({
+      sound_level: "Moderate",
+      vibe_tags: ["Cozy", "Good Seating"],
+    });
+
+    const updRes = await postAdminRestaurants(
+      new Request("http://localhost/api/admin/restaurants", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "update_visit",
+          visit_id: 7,
+          restaurant_id: 55,
+          drinks: 9.3,
+          ambiance: 9.0,
+          sound_level: "Quiet",
+          vibe_tags: ["Study / Work"],
+        }),
+      }),
+    );
+    expect(updRes.status).toBe(200);
+    expect(visitUpdates[0]).toMatchObject({
+      food: null,
+      drinks: 9.3,
+      dessert: null,
+      ambiance: 9.0,
+    });
+    expect(restaurantUpdates).toContainEqual({
+      sound_level: "Quiet",
+      vibe_tags: ["Study / Work"],
     });
 
     const recalRes = await postAdminRestaurants(

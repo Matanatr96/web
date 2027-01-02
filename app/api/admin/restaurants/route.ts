@@ -78,6 +78,8 @@ type LogVisitPayload = {
   service?: number | null;
   ambiance?: number | null;
   vegan_options?: number | null;
+  sound_level?: string | null;
+  vibe_tags?: string[];
   attach_receipt_id?: number | null;
 };
 
@@ -100,6 +102,8 @@ type UpdateVisitPayload = {
   service?: number | null;
   ambiance?: number | null;
   vegan_options?: number | null;
+  sound_level?: string | null;
+  vibe_tags?: string[];
 };
 
 type RecalibrateRatingsPayload = {
@@ -314,6 +318,12 @@ export async function POST(req: Request) {
         appendNullableNum(fd, "service", body.service);
         appendNullableNum(fd, "ambiance", body.ambiance);
         appendNullableNum(fd, "vegan_options", body.vegan_options);
+        if ("sound_level" in body) {
+          fd.set("sound_level", body.sound_level ?? "");
+        }
+        if ("vibe_tags" in body) {
+          fd.set("vibe_tags", JSON.stringify(body.vibe_tags ?? []));
+        }
 
         await logVisit(body.restaurant_id, fd);
 
@@ -368,6 +378,12 @@ export async function POST(req: Request) {
         appendNullableNum(fd, "service", body.service);
         appendNullableNum(fd, "ambiance", body.ambiance);
         appendNullableNum(fd, "vegan_options", body.vegan_options);
+        if ("sound_level" in body) {
+          fd.set("sound_level", body.sound_level ?? "");
+        }
+        if ("vibe_tags" in body) {
+          fd.set("vibe_tags", JSON.stringify(body.vibe_tags ?? []));
+        }
 
         await updateVisit(body.visit_id, body.restaurant_id, fd);
         return NextResponse.json({

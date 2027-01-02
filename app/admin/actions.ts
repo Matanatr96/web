@@ -108,6 +108,17 @@ function parseSoundLevel(fd: FormData): SoundLevel | null {
   return normalized;
 }
 
+function extractAtmosphereUpdate(fd: FormData): Record<string, unknown> {
+  const update: Record<string, unknown> = {};
+  if (fd.has("sound_level")) {
+    update.sound_level = parseSoundLevel(fd);
+  }
+  if (fd.has("vibe_tag") || fd.has("vibe_tags")) {
+    update.vibe_tags = parseStringList(fd, "vibe_tag", "vibe_tags");
+  }
+  return update;
+}
+
 async function assertAdmin() {
   if (!(await isAdmin())) {
     throw new Error("Not authorized.");
@@ -609,6 +620,7 @@ export async function logVisit(restaurantId: number, fd: FormData) {
   const service = num(fd, "service");
   const ambiance = num(fd, "ambiance");
   const vegan_options = num(fd, "vegan_options");
+  const atmosphereUpdate = extractAtmosphereUpdate(fd);
 
   const { data: rest, error: restErr } = await supabase
     .from("restaurants")
@@ -644,11 +656,20 @@ export async function logVisit(restaurantId: number, fd: FormData) {
 
   await recomputeRestaurantFromVisits(restaurantId);
 
+  if (Object.keys(atmosphereUpdate).length > 0) {
+    const { error: atmErr } = await supabase
+      .from("restaurants")
+      .update(atmosphereUpdate)
+      .eq("id", restaurantId);
+    if (atmErr) throw new Error(`Atmosphere update failed: ${atmErr.message}`);
+  }
+
   revalidatePath("/");
   revalidatePath("/restaurants");
   revalidatePath("/restaurants/table");
   revalidatePath("/restaurants/suggestions");
   revalidatePath("/map");
+  revalidatePath("/admin");
   revalidatePath(`/restaurant/${restaurantId}`);
 }
 
@@ -666,6 +687,7 @@ export async function updateVisit(visitId: number, restaurantId: number, fd: For
   const service = num(fd, "service");
   const ambiance = num(fd, "ambiance");
   const vegan_options = num(fd, "vegan_options");
+  const atmosphereUpdate = extractAtmosphereUpdate(fd);
 
   const { data: rest, error: restErr } = await supabase
     .from("restaurants")
@@ -706,6 +728,14 @@ export async function updateVisit(visitId: number, restaurantId: number, fd: For
 
   await recomputeRestaurantFromVisits(restaurantId);
 
+  if (Object.keys(atmosphereUpdate).length > 0) {
+    const { error: atmErr } = await supabase
+      .from("restaurants")
+      .update(atmosphereUpdate)
+      .eq("id", restaurantId);
+    if (atmErr) throw new Error(`Atmosphere update failed: ${atmErr.message}`);
+  }
+
   revalidatePath("/");
   revalidatePath("/restaurants");
   revalidatePath("/restaurants/table");
@@ -726,11 +756,7 @@ export async function recalibrateRestaurantRatings(restaurantId: number, fd: For
   const service = num(fd, "service");
   const ambiance = num(fd, "ambiance");
   const vegan_options = num(fd, "vegan_options");
-
-  const hasSoundLevel = fd.has("sound_level");
-  const sound_level = hasSoundLevel ? parseSoundLevel(fd) : undefined;
-  const hasVibeTags = fd.has("vibe_tag") || fd.has("vibe_tags");
-  const vibe_tags = hasVibeTags ? parseStringList(fd, "vibe_tag", "vibe_tags") : undefined;
+  const atmosphereUpdate = extractAtmosphereUpdate(fd);
 
   const { data: rest, error: restErr } = await supabase
     .from("restaurants")
@@ -751,10 +777,6 @@ export async function recalibrateRestaurantRatings(restaurantId: number, fd: For
   if (overall === null) {
     throw new Error("At least one rating is required to recalibrate.");
   }
-
-  const atmosphereUpdate: Record<string, unknown> = {};
-  if (hasSoundLevel) atmosphereUpdate.sound_level = sound_level;
-  if (hasVibeTags) atmosphereUpdate.vibe_tags = vibe_tags;
 
   const { count, error: countErr } = await supabase
     .from("restaurant_visits")

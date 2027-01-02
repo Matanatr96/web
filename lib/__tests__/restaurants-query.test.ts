@@ -230,8 +230,9 @@ describe("matchCuisineFromGoogleType", () => {
     expect(matchCuisineFromGoogleType("Tea House", "tea_house", cuisines)).toBeNull();
   });
 
-  it("maps bakery to Pastries and keeps Greek/Pakistani aliases", () => {
+  it("maps bakery and pastry shop to Pastries and keeps Greek/Pakistani aliases", () => {
     expect(matchCuisineFromGoogleType("Bakery", "bakery", cuisines)).toBe("Pastries");
+    expect(matchCuisineFromGoogleType("Pastry Shop", "pastry_shop", cuisines)).toBe("Pastries");
     expect(matchCuisineFromGoogleType("Greek Restaurant", "greek_restaurant", cuisines)).toBe(
       "Mediterranean",
     );
