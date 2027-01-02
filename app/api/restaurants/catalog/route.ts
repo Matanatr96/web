@@ -43,9 +43,7 @@ export async function GET(req: Request) {
         .single(),
       supabase
         .from("restaurant_visits")
-        .select(
-          "id, restaurant_id, visited_on, comment, food, drinks, dessert, value, service, ambiance, vegan_options, overall, created_at",
-        )
+        .select("*")
         .eq("restaurant_id", restaurantId)
         .order("visited_on", { ascending: false })
         .order("created_at", { ascending: false }),
@@ -70,9 +68,15 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: receiptsRes.error.message }, { status: 500 });
     }
 
+    const visits = (visitsRes.data ?? []).map((v: Record<string, unknown>) => ({
+      ...v,
+      drinks: v.drinks ?? null,
+      dessert: v.dessert ?? null,
+    }));
+
     return NextResponse.json({
       restaurant: mapRestaurantRow(restRes.data),
-      visits: visitsRes.data ?? [],
+      visits,
       receipts: receiptsRes.data ?? [],
     });
   }
