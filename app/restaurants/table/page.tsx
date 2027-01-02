@@ -23,22 +23,27 @@ export default async function RestaurantsTablePage() {
     );
   }
 
-  const restaurants = (data ?? []).map(mapRestaurantRow).filter(isRatedRestaurant);
+  const allRestaurants = (data ?? []).map(mapRestaurantRow);
+  const ratedCount = allRestaurants.filter(isRatedRestaurant).length;
 
   return (
     <div>
       <nav className="text-sm text-stone-500 mb-4 flex gap-3">
-        <Link href="/restaurants" className="hover:underline">← Restaurants</Link>
+        <Link href="/restaurants" className="hover:underline">
+          ← Restaurants
+        </Link>
         <span>·</span>
-        <Link href="/map" className="hover:underline">Map</Link>
+        <Link href="/map" className="hover:underline">
+          Map
+        </Link>
       </nav>
       <div className="mb-6">
-        <h1 className="text-2xl font-bold tracking-tight">All restaurants</h1>
+        <h1 className="text-2xl font-bold tracking-tight">All places</h1>
         <p className="text-sm text-stone-500 mt-1">
-          {restaurants.length} places rated, sorted by overall score.
+          {ratedCount} places rated across Restaurant, Cafe, Bar, and Dessert lenses.
         </p>
       </div>
-      <RestaurantsTable restaurants={restaurants} />
+      <RestaurantsTable restaurants={allRestaurants} defaultStatus="rated" />
     </div>
   );
 }

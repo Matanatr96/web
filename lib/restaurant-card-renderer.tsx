@@ -1,7 +1,7 @@
 import { ImageResponse } from "next/og";
 import type { Restaurant } from "@/lib/types";
 import { isRatedRestaurant } from "@/lib/restaurants-query";
-import { fmt } from "@/lib/utils";
+import { fmt, getPlaceTypes } from "@/lib/utils";
 import { getSiteDisplayHost } from "@/lib/site-url";
 import {
   CARD_DIMENSIONS,
@@ -84,11 +84,24 @@ export type RenderRestaurantCardOptions = {
 type SubScoreItem = { label: string; value: number | null };
 
 function buildSubScores(r: Restaurant): SubScoreItem[] {
+  const all: SubScoreItem[] = [
+    { label: "Food", value: r.food },
+    { label: "Drinks", value: r.drinks },
+    { label: "Dessert", value: r.dessert },
+    { label: "Vibe", value: r.ambiance },
+    { label: "Vegan", value: r.vegan_options },
+    { label: "Value", value: r.value },
+    { label: "Service", value: r.service },
+  ];
+  const rated = all.filter((s) => s.value !== null);
+  if (rated.length > 0) {
+    return rated.slice(0, 5);
+  }
   return [
     { label: "Food", value: r.food },
     { label: "Value", value: r.value },
     { label: "Service", value: r.service },
-    { label: "Ambiance", value: r.ambiance },
+    { label: "Vibe", value: r.ambiance },
     { label: "Vegan", value: r.vegan_options },
   ];
 }
@@ -98,8 +111,12 @@ function buildSubtitle(r: Restaurant): string {
   if (r.cuisines.length > 0) {
     parts.push(r.cuisines.slice(0, 3).join(", "));
   }
-  if (r.category) {
-    parts.push(r.category);
+  const types = getPlaceTypes(r);
+  if (types.length > 0) {
+    parts.push(types.join(" / "));
+  }
+  if (r.sound_level) {
+    parts.push(r.sound_level);
   }
   return parts.filter(Boolean).join(" · ");
 }

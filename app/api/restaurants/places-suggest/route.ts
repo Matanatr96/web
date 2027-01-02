@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getServiceClient, getSupabase } from "@/lib/supabase";
 import { bayesianScore } from "@/lib/restaurants-query";
+import { normalizePlaceType, requiresCuisine } from "@/lib/utils";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -38,10 +39,20 @@ export async function POST(req: Request) {
   const body = await req.json().catch(() => null);
   const city = typeof body?.city === "string" ? body.city.trim() : "";
   const cuisine = typeof body?.cuisine === "string" ? body.cuisine.trim() : "";
-  const category = typeof body?.category === "string" ? body.category.trim() : "";
+  const rawType =
+    typeof body?.placeType === "string" && body.placeType.trim()
+      ? body.placeType.trim()
+      : typeof body?.category === "string"
+        ? body.category.trim()
+        : "";
+  const normalizedType = normalizePlaceType(rawType);
+  const effectiveType = normalizedType ?? rawType;
 
-  if (!city || !cuisine || !category) {
-    return NextResponse.json({ error: "Missing city, cuisine, or category" }, { status: 400 });
+  if (!city || !effectiveType) {
+    return NextResponse.json({ error: "Missing city or place type" }, { status: 400 });
+  }
+  if (!cuisine && requiresCuisine([effectiveType])) {
+    return NextResponse.json({ error: "Missing cuisine" }, { status: 400 });
   }
 
   const apiKey = process.env.GOOGLE_MAPS_SERVER_KEY ?? process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY;
@@ -49,7 +60,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Places API not configured" }, { status: 500 });
   }
 
-  const cacheKey = `${city}|${cuisine}|${category}`.toLowerCase();
+  const cacheKey = `${city}|${cuisine || "any"}|${effectiveType}`.toLowerCase();
   const service = getServiceClient();
 
   const { data: cached } = await service
@@ -86,7 +97,9 @@ export async function POST(req: Request) {
       }
     : null;
 
-  const query = `vegan ${cuisine} ${category} in ${city}`;
+  const query = cuisine
+    ? `vegan ${cuisine} ${effectiveType} in ${city}`
+    : `vegan ${effectiveType} in ${city}`;
 
   type TextSearchRequest = {
     textQuery: string;
@@ -138,6 +151,8 @@ export async function POST(req: Request) {
   const payload = (await resp.json()) as { places?: PlacesV1Place[] };
   const places = payload.places ?? [];
 
+  const requireVegetarianFlag = requiresCuisine([effectiveType]);
+
   const filtered: PlacesSuggestion[] = places
     .filter(
       (p) =>
@@ -146,7 +161,9 @@ export async function POST(req: Request) {
         typeof p.userRatingCount === "number" &&
         p.userRatingCount >= MIN_REVIEW_COUNT &&
         p.businessStatus === "OPERATIONAL" &&
-        p.servesVegetarianFood === true &&
+        (requireVegetarianFlag
+          ? p.servesVegetarianFood === true
+          : p.servesVegetarianFood !== false) &&
         !existingPlaceIds.has(p.id),
     )
     .map((p) => ({

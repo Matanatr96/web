@@ -6,7 +6,7 @@ export default function RestaurantsPage() {
       <div className="mb-8">
         <h1 className="text-3xl sm:text-4xl font-bold tracking-tight">Restaurants</h1>
         <p className="mt-1 text-sm text-stone-500">
-          Restaurants, maps, and recommendations.
+          Restaurants, cafes, bars, desserts, maps, and recommendations.
         </p>
       </div>
 
@@ -15,8 +15,10 @@ export default function RestaurantsPage() {
           href="/restaurants/table"
           className="flex flex-col gap-1 rounded-lg border border-stone-200 dark:border-stone-800 p-5 hover:bg-stone-50 dark:hover:bg-stone-900 transition"
         >
-          <span className="font-semibold">Table</span>
-          <span className="text-sm text-stone-500">All rated restaurants sorted by score</span>
+          <span className="font-semibold">Rankings Table</span>
+          <span className="text-sm text-stone-500">
+            Browse by Restaurant, Cafe, Bar, or Dessert lens
+          </span>
         </Link>
 
         <Link
@@ -24,7 +26,7 @@ export default function RestaurantsPage() {
           className="flex flex-col gap-1 rounded-lg border border-stone-200 dark:border-stone-800 p-5 hover:bg-stone-50 dark:hover:bg-stone-900 transition"
         >
           <span className="font-semibold">Map</span>
-          <span className="text-sm text-stone-500">Browse restaurants on an interactive map</span>
+          <span className="text-sm text-stone-500">Browse spots on an interactive map</span>
         </Link>
 
         <Link
@@ -40,7 +42,9 @@ export default function RestaurantsPage() {
           className="flex flex-col gap-1 rounded-lg border border-stone-200 dark:border-stone-800 p-5 hover:bg-stone-50 dark:hover:bg-stone-900 transition"
         >
           <span className="font-semibold">Split a Receipt</span>
-          <span className="text-sm text-stone-500">Snap a receipt, split items, see who owes what</span>
+          <span className="text-sm text-stone-500">
+            Snap a receipt, split items, see who owes what
+          </span>
         </Link>
       </div>
     </div>
